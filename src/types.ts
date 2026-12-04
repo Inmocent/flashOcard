@@ -1,0 +1,128 @@
+export type Language = 'Russian' | 'Kazakh' | 'English' | 'Other';
+export type Tab = 'home' | 'study' | 'quests' | 'settings';
+export type Screen =
+  | 'home'
+  | 'deck'
+  | 'import'
+  | 'manual'
+  | 'flashcards'
+  | 'match'
+  | 'quiz';
+
+export type Deck = {
+  id: string;
+  title: string;
+  language: Language;
+  color: string;
+  createdAt: string;
+  bestMatchScore?: number;
+  bestMatchTimeSec?: number;
+};
+
+export type Card = {
+  id: string;
+  deckId: string;
+  term: string;
+  translation: string;
+  dueAt: number;
+  interval: number;
+  streak: number;
+  mastery: number;
+  lapses?: number;
+};
+
+export type Confidence = 'high' | 'medium' | 'low';
+
+export type ScanCandidate = {
+  id: string;
+  term: string;
+  translation: string;
+  selected: boolean;
+  confidence: Confidence;
+  note?: string;
+};
+
+export type SkipReason =
+  | 'missing_translation'
+  | 'unclear'
+  | 'duplicate'
+  | 'non_vocab';
+
+export type SkippedItem = {
+  id: string;
+  rawText: string;
+  reason: SkipReason;
+  detail: string;
+  partialTerm?: string;
+  partialTranslation?: string;
+  rescued?: boolean;
+};
+
+export type ScanReport = {
+  source: 'gemini' | 'ocr' | 'text';
+  suggestedDeckTitle: string;
+  detectedLanguage: Language;
+  overallSummary: string;
+  totalLinesFound: number;
+  candidates: ScanCandidate[];
+  skipped: SkippedItem[];
+  rawText: string;
+  warnings: string[];
+};
+
+export type QuestKind = 'match_pairs' | 'combo_streak' | 'review_cards';
+
+export type DailyQuest = {
+  id: string;
+  kind: QuestKind;
+  title: string;
+  target: number;
+  progress: number;
+  rewardXp: number;
+  rewardGems: number;
+  claimed: boolean;
+};
+
+export type GroupPeer = {
+  id: string;
+  name: string;
+  weeklyXp: number;
+  dailyStreak: number;
+  bestCombo: number;
+  updatedAt: string;
+};
+
+export type ProfileStats = {
+  displayName: string;
+  xp: number;
+  weeklyXp: number;
+  weekKey: string | null;
+  dailyXp: number;
+  dailyGoal: number;
+  dailyStreak: number;
+  lastActiveDate: string | null;
+  gems: number;
+  streakFreezes: number;
+  bestMatchCombo: number;
+  totalMatchesCompleted: number;
+  totalScansCompleted: number;
+  unlockedBadges: string[];
+  dailyQuests: DailyQuest[];
+  questsDate: string | null;
+  groupPeers: GroupPeer[];
+  invitePin: string | null;
+};
+
+export type AppSettings = {
+  appLanguage: 'English' | 'Русский';
+  reviewBeforeSave: boolean;
+  geminiApiKey: string;
+  soundEnabled: boolean;
+};
+
+export type SavedAppState = {
+  decks: Deck[];
+  cards: Card[];
+  stats: ProfileStats;
+  settings: AppSettings;
+};
