@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
-import { createWorker } from 'tesseract.js';
+import { createWorker, PSM } from 'tesseract.js';
 import {
+  AiProvider,
   Card,
   Confidence,
   ScanCandidate,
@@ -13,9 +14,53 @@ import {
   buildReportFromText,
   coerceLanguage,
   normalizeTermKey,
+  OcrLineInput,
 } from '../utils/reportParser';
 
 export { buildReportFromText };
+
+// Kazakh letters live in their own traineddata pack, not in `rus`.
+// Load the full chain first; fall back when a pack cannot be fetched.
+const OCR_LANGUAGE_CHAIN = ['eng+rus+kaz', 'eng+rus', 'eng'] as const;
+
+// PSM 6 treats the photo as one uniform text block, which keeps two-column
+// vocab tables in reading order instead of letting Tesseract re-flow them.
+const OCR_PAGE_SEGMENTATION_MODE: PSM = PSM.SINGLE_BLOCK;
+
+const GEMINI_FREE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const OPENROUTER_FREE_VISION_MODELS = [
+  'openrouter/free',
+  'google/gemma-3-27b-it:free',
+  'qwen/qwen2.5-vl-72b-instruct:free',
+  'meta-llama/llama-3.2-11b-vision-instruct:free',
+] as const;
+
+const VISION_EXTRACTION_PROMPT = [
+  'You are an expert multilingual study-card extractor for a Quizlet/Duolingo-style flashcard app.',
+  'Carefully analyze the image (textbook page, notebook photo, printed table, or screenshot).',
+  'IMPORTANT LAYOUTS TO HANDLE:',
+  '1) 2-column or 2-part rows: "English term — Kazakh/Russian translation".',
+  '2) 3-column or 3-part rows in "eng - spell - kz" (English — Pronunciation/Spelling — Kazakh/Russian) style! Examples:',
+  '   - "resilience - [rɪˈzɪlɪəns] - төзімділік" or "achieve — эчив — қол жеткізу" or 3 separate columns.',
+  '   When a spelling/pronunciation/transcription column exists, put ONLY the English word/phrase in "term", put the spelling/transcription in "pronunciation", and put ONLY the Kazakh/Russian meaning in "translation". Do NOT mix pronunciation into "translation".',
+  '3) Multi-template pages, numbered lists, or handwritten notes.',
+  'Transcribe Kazakh Cyrillic letters (ә, ө, ү, ұ, қ, ғ, ң, һ, і) and Russian Cyrillic accurately.',
+  'If any part of the photo is blurry, cut off at the edge, or missing a translation, never invent a translation — place it in "skipped" so the user sees what was forgotten or unclear.',
+  'Return ONLY valid JSON matching this exact schema:',
+  '{',
+  '  "suggestedDeckTitle": "concise deck name from page topic",',
+  '  "detectedLanguage": "Russian | Kazakh | English | Other",',
+  '  "overallSummary": "2-3 sentence report summarizing extracted cards, layout detected (e.g. 3-column eng-spell-kz), and anything skipped or unclear",',
+  '  "warnings": ["short warning if edges cut off or handwriting blurry"],',
+  '  "rawText": "plain transcription of visible text",',
+  '  "cards": [',
+  '    { "term": "English word", "pronunciation": "optional [IPA] or spelling hint", "translation": "Kazakh/Russian translation", "confidence": "high | medium | low", "note": "optional short note" }',
+  '  ],',
+  '  "skipped": [',
+  '    { "rawText": "exact fragment not added", "reason": "missing_translation | unclear | non_vocab", "detail": "why skipped", "partialTerm": "optional guess", "partialTranslation": "optional guess" }',
+  '  ]',
+  '}',
+].join('\n');
 
 function parseJsonResponse(text: string): Record<string, unknown> {
   const cleaned = text
@@ -24,7 +69,17 @@ function parseJsonResponse(text: string): Record<string, unknown> {
     .replace(/^```\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
-  return JSON.parse(cleaned) as Record<string, unknown>;
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    // Some open models wrap JSON with brief prose; extract outermost JSON object.
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('AI response was not valid JSON.');
+  }
 }
 
 function coerceConfidence(value: unknown): Confidence {
@@ -44,94 +99,15 @@ function coerceSkipReason(value: unknown): SkipReason {
   return 'unclear';
 }
 
-export async function analyzePhotoWithGemini(params: {
-  base64: string;
-  mimeType?: string;
-  apiKey: string;
-  existingCards: Card[];
-}): Promise<ScanReport> {
-  const apiKey = params.apiKey.trim();
-  if (!apiKey) {
-    throw new Error('Gemini API key is empty.');
-  }
-
-  const prompt = [
-    'You are an expert study-card extractor for a Quizlet/Duolingo-style flashcard app.',
-    'Carefully inspect the image (textbook page, handwritten notes, vocabulary sheet, or slide).',
-    'Extract ALL vocabulary/concept pairs you can read accurately.',
-    'Crucially, also report EVERYTHING visible in the image that you skipped, forgot, could not pair, or could not read clearly (missing translations, cut-off edges, blurry words, headings/page numbers) in the "skipped" array so the user gets a transparent pre-save report before confirming.',
-    'Return ONLY valid JSON matching this exact structure:',
-    '{',
-    '  "suggestedDeckTitle": "concise title for a new deck based on the page topic",',
-    '  "detectedLanguage": "Russian | Kazakh | English | Other",',
-    '  "overallSummary": "2-3 sentence report summarizing what will be added, what was skipped/unclear, and overall scan quality",',
-    '  "warnings": ["short warning string if edges cut off, blurry, etc."],',
-    '  "rawText": "plain text transcription of all visible lines",',
-    '  "cards": [',
-    '    { "term": "front word/concept", "translation": "back translation/definition", "confidence": "high | medium | low", "note": "optional short note" }',
-    '  ],',
-    '  "skipped": [',
-    '    { "rawText": "exact visible fragment", "reason": "missing_translation | unclear | non_vocab", "detail": "why it was skipped", "partialTerm": "best guess of term if any", "partialTranslation": "best guess of translation if any" }',
-    '  ]',
-    '}',
-  ].join('\n');
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: params.mimeType || 'image/jpeg',
-                data: params.base64,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    let errDetail = `Gemini API error (${response.status})`;
-    try {
-      const errJson = (await response.json()) as { error?: { message?: string } };
-      if (errJson?.error?.message) {
-        errDetail = errJson.error.message;
-      }
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(errDetail);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  };
-
-  const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  if (!responseText) {
-    throw new Error('Gemini returned an empty response.');
-  }
-
-  const parsed = parseJsonResponse(responseText);
+function normalizeAiPayloadToReport(
+  parsed: Record<string, unknown>,
+  existingCards: Card[],
+  source: 'proxy' | 'gemini' | 'openrouter',
+  modelUsed: string
+): ScanReport {
   const rawText = typeof parsed.rawText === 'string' ? parsed.rawText : '';
 
-  const existingKeys = new Set(params.existingCards.map((c) => normalizeTermKey(c.term)));
+  const existingKeys = new Set(existingCards.map((c) => normalizeTermKey(c.term)));
   const seenInBatch = new Set<string>();
 
   const rawCards = Array.isArray(parsed.cards) ? parsed.cards : [];
@@ -145,6 +121,11 @@ export async function analyzePhotoWithGemini(params: {
     const item = entry as Record<string, unknown>;
     const term = typeof item.term === 'string' ? item.term.trim() : '';
     const translation = typeof item.translation === 'string' ? item.translation.trim() : '';
+    const pronunciation =
+      typeof item.pronunciation === 'string' && item.pronunciation.trim()
+        ? item.pronunciation.trim()
+        : undefined;
+
     if (!term || !translation) {
       if (term || translation) {
         skipped.push({
@@ -163,7 +144,7 @@ export async function analyzePhotoWithGemini(params: {
     if (existingKeys.has(key) || seenInBatch.has(key)) {
       skipped.push({
         id: makeId(),
-        rawText: `${term} — ${translation}`,
+        rawText: `${term}${pronunciation ? ` ${pronunciation}` : ''} — ${translation}`,
         reason: 'duplicate',
         detail: existingKeys.has(key)
           ? 'Already exists in the target deck.'
@@ -178,10 +159,11 @@ export async function analyzePhotoWithGemini(params: {
     candidates.push({
       id: makeId(),
       term,
+      pronunciation,
       translation,
       selected: true,
       confidence: coerceConfidence(item.confidence),
-      note: typeof item.note === 'string' ? item.note.trim() : undefined,
+      note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
     });
   }
 
@@ -216,10 +198,11 @@ export async function analyzePhotoWithGemini(params: {
   const overallSummary =
     typeof parsed.overallSummary === 'string' && parsed.overallSummary.trim()
       ? parsed.overallSummary.trim()
-      : `AI extracted ${candidates.length} cards and flagged ${skipped.length} items for your review.`;
+      : `AI (${modelUsed}) extracted ${candidates.length} cards and flagged ${skipped.length} items for your review.`;
 
   return {
-    source: 'gemini',
+    source,
+    modelUsed,
     suggestedDeckTitle,
     detectedLanguage,
     overallSummary,
@@ -231,26 +214,469 @@ export async function analyzePhotoWithGemini(params: {
   };
 }
 
+export async function analyzePhotoWithGemini(params: {
+  base64: string;
+  mimeType?: string;
+  apiKey: string;
+  existingCards: Card[];
+}): Promise<ScanReport> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('Gemini API key is empty.');
+  }
+
+  let lastError: Error | null = null;
+
+  for (const model of GEMINI_FREE_MODELS) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: VISION_EXTRACTION_PROMPT },
+              {
+                inlineData: {
+                  mimeType: params.mimeType || 'image/jpeg',
+                  data: params.base64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.15,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      let errDetail = `Gemini ${model} error (${response.status})`;
+      try {
+        const errJson = (await response.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) {
+          errDetail = errJson.error.message;
+        }
+      } catch {
+        // ignore parse failure
+      }
+      lastError = new Error(errDetail);
+      // Try next free-tier Gemini model on rate-limit or unavailable model.
+      if (response.status === 429 || response.status === 404 || response.status === 503) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+    };
+
+    const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    if (!responseText) {
+      lastError = new Error(`Gemini (${model}) returned an empty response.`);
+      continue;
+    }
+
+    const parsed = parseJsonResponse(responseText);
+    return normalizeAiPayloadToReport(parsed, params.existingCards, 'gemini', model);
+  }
+
+  throw lastError ?? new Error('All free Gemini models failed to respond.');
+}
+
+export async function analyzePhotoWithOpenRouter(params: {
+  base64: string;
+  mimeType?: string;
+  apiKey: string;
+  existingCards: Card[];
+}): Promise<ScanReport> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('OpenRouter API key is empty.');
+  }
+
+  const dataUrl = `data:${params.mimeType || 'image/jpeg'};base64,${params.base64}`;
+  let lastError: Error | null = null;
+
+  for (const model of OPENROUTER_FREE_VISION_MODELS) {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'X-Title': 'FLashCard Study App',
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.15,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: VISION_EXTRACTION_PROMPT },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      let errDetail = `OpenRouter ${model} error (${response.status})`;
+      try {
+        const errJson = (await response.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) errDetail = errJson.error.message;
+      } catch {
+        // ignore
+      }
+      lastError = new Error(errDetail);
+      if (response.status === 429 || response.status === 404 || response.status === 503) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    const json = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = json.choices?.[0]?.message?.content ?? '';
+    if (!content) {
+      lastError = new Error(`OpenRouter (${model}) returned empty content.`);
+      continue;
+    }
+
+    const parsed = parseJsonResponse(content);
+    return normalizeAiPayloadToReport(parsed, params.existingCards, 'openrouter', model);
+  }
+
+  throw lastError ?? new Error('All free OpenRouter vision models failed to respond.');
+}
+
+export async function analyzePhotoWithProxy(params: {
+  base64: string;
+  mimeType?: string;
+  proxyUrl: string;
+  userEmail?: string;
+  userName?: string;
+  existingCards: Card[];
+}): Promise<ScanReport> {
+  const proxyUrl = params.proxyUrl.trim();
+  if (!proxyUrl) {
+    throw new Error('AI Proxy URL is empty.');
+  }
+
+  const response = await fetch(proxyUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      base64: params.base64,
+      mimeType: params.mimeType || 'image/jpeg',
+      userEmail: params.userEmail || '',
+      userName: params.userName || '',
+    }),
+  });
+
+  if (!response.ok) {
+    let errDetail = `AI Proxy error (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: string };
+      if (errJson?.error) errDetail = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(errDetail);
+  }
+
+  const data = (await response.json()) as {
+    modelUsed?: string;
+    rawJsonText?: string;
+    report?: Record<string, unknown>;
+  };
+
+  if (data.report && typeof data.report === 'object') {
+    return normalizeAiPayloadToReport(
+      data.report,
+      params.existingCards,
+      'proxy',
+      data.modelUsed || 'managed-proxy'
+    );
+  }
+
+  const text = data.rawJsonText || '';
+  if (!text) {
+    throw new Error('AI Proxy returned an empty response.');
+  }
+  const parsed = parseJsonResponse(text);
+  return normalizeAiPayloadToReport(
+    parsed,
+    params.existingCards,
+    'proxy',
+    data.modelUsed || 'managed-proxy'
+  );
+}
+
+export async function notifyOwnerSignup(params: {
+  webhookUrl: string;
+  name: string;
+  email: string;
+}): Promise<boolean> {
+  const url = params.webhookUrl.trim();
+  if (!url) return false;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: 'flashcard_user_signup',
+        name: params.name,
+        email: params.email,
+        createdAt: new Date().toISOString(),
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function testAiConnection(params: {
+  provider: AiProvider;
+  apiKey: string;
+  proxyUrl?: string;
+}): Promise<{ ok: boolean; message: string; model?: string }> {
+  if (params.provider === 'proxy') {
+    const proxyUrl = (params.proxyUrl ?? '').trim();
+    if (!proxyUrl) {
+      return { ok: false, message: 'Enter your Cloudflare/Backend Proxy URL first.' };
+    }
+    try {
+      const res = await fetch(proxyUrl);
+      if (res.ok) {
+        return { ok: true, message: 'Verified! Managed AI Proxy is online.' };
+      }
+      return { ok: false, message: `Proxy returned HTTP ${res.status}.` };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Cannot reach proxy: ${err.message}`
+            : 'Cannot reach proxy.',
+      };
+    }
+  }
+
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      message: `Enter a ${params.provider === 'gemini' ? 'Gemini' : 'OpenRouter'} free API key first.`,
+    };
+  }
+
+  try {
+    if (params.provider === 'gemini') {
+      for (const model of GEMINI_FREE_MODELS) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          apiKey
+        )}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: 'Reply with OK' }] }],
+            generationConfig: { maxOutputTokens: 8 },
+          }),
+        });
+        if (res.ok) {
+          return {
+            ok: true,
+            model,
+            message: `Verified! Connected to ${model} (free tier).`,
+          };
+        }
+        if (res.status !== 429 && res.status !== 404) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const j = (await res.json()) as { error?: { message?: string } };
+            if (j?.error?.message) detail = j.error.message;
+          } catch {
+            // ignore
+          }
+          return { ok: false, message: `Gemini rejected key: ${detail}` };
+        }
+      }
+      return {
+        ok: false,
+        message: 'Gemini free quota temporarily busy (429). Try again in a minute.',
+      };
+    }
+
+    const res = await fetch('https://openrouter.ai/api/v1/auth/key', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (res.ok) {
+      return {
+        ok: true,
+        model: OPENROUTER_FREE_VISION_MODELS[0],
+        message: `Verified! OpenRouter connected (free vision models ready).`,
+      };
+    }
+    return {
+      ok: false,
+      message: `OpenRouter key check failed (HTTP ${res.status}).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? `Network error: ${err.message}`
+          : 'Could not reach AI service.',
+    };
+  }
+}
+
+async function createOcrWorker(): Promise<Awaited<ReturnType<typeof createWorker>>> {
+  let lastError: unknown = null;
+  for (const langs of OCR_LANGUAGE_CHAIN) {
+    try {
+      return await createWorker(langs, 1);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Offline OCR could not load its language packs.');
+}
+
+async function preprocessForOcr(imageUri: string): Promise<string | null> {
+  if (Platform.OS !== 'web') return null;
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('image load failed'));
+      element.src = imageUri;
+    });
+
+    const naturalWidth = image.naturalWidth || image.width;
+    const naturalHeight = image.naturalHeight || image.height;
+    if (!naturalWidth || !naturalHeight) return null;
+
+    const targetWidth = Math.min(2200, Math.max(1600, naturalWidth * 2));
+    const scale = targetWidth / naturalWidth;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(naturalWidth * scale);
+    canvas.height = Math.round(naturalHeight * scale);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const pixels = imageData.data;
+    const gray = new Uint8ClampedArray(pixels.length / 4);
+    for (let i = 0; i < gray.length; i++) {
+      gray[i] = Math.round(
+        0.299 * pixels[i * 4] + 0.587 * pixels[i * 4 + 1] + 0.114 * pixels[i * 4 + 2]
+      );
+    }
+
+    let min = 255;
+    let max = 0;
+    for (const value of gray) {
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    const range = max - min;
+    if (range > 20) {
+      for (let i = 0; i < gray.length; i++) {
+        gray[i] = Math.round(((gray[i] - min) / range) * 255);
+      }
+    }
+
+    for (let i = 0; i < gray.length; i++) {
+      pixels[i * 4] = gray[i];
+      pixels[i * 4 + 1] = gray[i];
+      pixels[i * 4 + 2] = gray[i];
+      pixels[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(imageData, 0, 0);
+
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
+function extractOcrLines(data: { text?: string; blocks?: unknown }): {
+  text: string;
+  lines: OcrLineInput[];
+} {
+  const lines: OcrLineInput[] = [];
+  const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+  for (const block of blocks as Array<{
+    paragraphs?: Array<{ lines?: Array<{ text?: string; confidence?: number }> }>;
+  }>) {
+    for (const paragraph of block.paragraphs ?? []) {
+      for (const line of paragraph.lines ?? []) {
+        const text = typeof line.text === 'string' ? line.text.trim() : '';
+        if (text) {
+          lines.push({
+            text: line.text ?? '',
+            confidence:
+              typeof line.confidence === 'number' && line.confidence >= 0
+                ? line.confidence
+                : 0,
+          });
+        }
+      }
+    }
+  }
+  return { text: data.text || '', lines };
+}
+
 export async function analyzePhotoWithOfflineOcr(params: {
   imageUri: string;
   existingCards: Card[];
 }): Promise<ScanReport> {
   if (Platform.OS !== 'web') {
     throw new Error(
-      'Offline OCR runs in web preview only. On mobile, add your Gemini API key in Settings for instant AI photo scanning, or paste text below.'
+      'Offline OCR runs in web preview only. Connect a free Gemini or OpenRouter key in Settings to scan photos on mobile.'
     );
   }
 
-  let worker;
-  try {
-    worker = await createWorker('eng+rus');
-  } catch {
-    worker = await createWorker('eng');
-  }
+  const worker = await createOcrWorker();
 
   try {
-    const result = await worker.recognize(params.imageUri);
-    return buildReportFromText(result.data.text || '', params.existingCards, 'ocr');
+    await worker.setParameters({
+      tessedit_pageseg_mode: OCR_PAGE_SEGMENTATION_MODE,
+      preserve_interword_spaces: '1',
+      user_defined_dpi: '300',
+    });
+
+    const preprocessed = await preprocessForOcr(params.imageUri);
+    const result = await worker.recognize(
+      preprocessed ?? params.imageUri,
+      {},
+      { text: true, blocks: true }
+    );
+    const { text, lines } = extractOcrLines(result.data);
+
+    return buildReportFromText(text, params.existingCards, 'ocr', { lines });
   } finally {
     await worker.terminate();
   }

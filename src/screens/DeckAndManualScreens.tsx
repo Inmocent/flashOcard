@@ -108,6 +108,9 @@ export function DeckScreen({
               <View key={card.id} style={styles.card}>
                 <View style={{ flex: 1, paddingRight: 10 }}>
                   <Text style={styles.cardTerm}>{card.term}</Text>
+                  {card.pronunciation ? (
+                    <Text style={styles.cardPronunciation}>{card.pronunciation}</Text>
+                  ) : null}
                   <Text style={styles.cardTranslation}>{card.translation}</Text>
                   <View style={styles.masteryRow}>
                     <View style={styles.masteryTrack}>
@@ -270,7 +273,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  cardTerm: { color: colors.ink, fontWeight: '800', fontSize: 15, marginBottom: 3 },
+  cardTerm: { color: colors.ink, fontWeight: '800', fontSize: 15, marginBottom: 2 },
+  cardPronunciation: { color: colors.purple, fontSize: 12, fontWeight: '600', marginBottom: 2 },
   cardTranslation: { color: colors.muted, fontSize: 13 },
   masteryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
   masteryTrack: { flex: 1, maxWidth: 120, height: 5, backgroundColor: colors.line, borderRadius: 4, overflow: 'hidden' },

@@ -17,11 +17,15 @@ import {
 import {
   analyzePhotoWithGemini,
   analyzePhotoWithOfflineOcr,
+  analyzePhotoWithOpenRouter,
+  analyzePhotoWithProxy,
   buildReportFromText,
   resolveImageBase64,
+  testAiConnection,
 } from '../services/scanner';
 import { colors, deckColors, LANGUAGES } from '../theme';
 import {
+  AiProvider,
   Card,
   Deck,
   Language,
@@ -37,7 +41,18 @@ type Props = {
   cards: Card[];
   initialDeckId: string;
   initialMode?: 'new' | 'existing';
+  userEmail?: string;
+  userName?: string;
+  aiProvider: AiProvider;
+  aiProxyUrl: string;
   geminiApiKey: string;
+  openRouterApiKey: string;
+  onSaveAiConfig: (patch: {
+    aiProvider?: AiProvider;
+    aiProxyUrl?: string;
+    geminiApiKey?: string;
+    openRouterApiKey?: string;
+  }) => void;
   onBack: () => void;
   onConfirmSave: (params: {
     mode: 'new' | 'existing';
@@ -45,7 +60,11 @@ type Props = {
     newDeckTitle: string;
     newDeckLanguage: Language;
     newDeckColor: string;
-    cardsToAdd: Array<{ term: string; translation: string }>;
+    cardsToAdd: Array<{
+      term: string;
+      pronunciation?: string;
+      translation: string;
+    }>;
   }) => void;
 };
 
@@ -61,7 +80,13 @@ export function ImportReportScreen({
   cards,
   initialDeckId,
   initialMode = 'new',
+  userEmail,
+  userName,
+  aiProvider,
+  aiProxyUrl,
   geminiApiKey,
+  openRouterApiKey,
+  onSaveAiConfig,
   onBack,
   onConfirmSave,
 }: Props) {
@@ -84,6 +109,14 @@ export function ImportReportScreen({
   const [report, setReport] = useState<ScanReport | null>(null);
   const [showRawPreview, setShowRawPreview] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [showQuickAiBox, setShowQuickAiBox] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyStatusMsg, setKeyStatusMsg] = useState<string | null>(null);
+
+  const activeAiKey =
+    aiProvider === 'gemini' ? geminiApiKey.trim() : openRouterApiKey.trim();
+  const hasManagedProxy = aiProxyUrl.trim().length > 0;
+  const hasAnyAi = hasManagedProxy || activeAiKey.length > 0 || geminiApiKey.trim().length > 0 || openRouterApiKey.trim().length > 0;
 
   const existingCardsForCheck =
     targetMode === 'existing'
@@ -104,11 +137,12 @@ export function ImportReportScreen({
       return;
     }
 
+    // Quality 1: OCR and AI vision both lose accuracy on recompressed photos.
     const result = useCamera
-      ? await ImagePicker.launchCameraAsync({ quality: 0.85, base64: true })
+      ? await ImagePicker.launchCameraAsync({ quality: 1, base64: true })
       : await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ['images'],
-          quality: 0.85,
+          quality: 1,
           base64: true,
         });
 
@@ -129,34 +163,102 @@ export function ImportReportScreen({
     setStep('report');
   }
 
+  async function runQuickVerify() {
+    setTestingKey(true);
+    setKeyStatusMsg(null);
+    const res = await testAiConnection({
+      provider: aiProvider,
+      apiKey: activeAiKey,
+      proxyUrl: aiProxyUrl,
+    });
+    setKeyStatusMsg(res.message);
+    setTestingKey(false);
+  }
+
   async function runPhotoAnalysis() {
     if (!imageUri || analyzing) return;
     setAnalyzing(true);
     setErrorMsg(null);
 
     try {
-      const hasGeminiKey = geminiApiKey.trim().length > 0;
-      if (hasGeminiKey) {
+      const hasPrimaryKey = activeAiKey.length > 0;
+      const hasFallbackOpenRouter =
+        aiProvider !== 'openrouter' && openRouterApiKey.trim().length > 0;
+      const hasFallbackGemini =
+        aiProvider !== 'gemini' && geminiApiKey.trim().length > 0;
+
+      if (hasManagedProxy || hasPrimaryKey || hasFallbackOpenRouter || hasFallbackGemini) {
         const b64 = await resolveImageBase64(imageUri, imageBase64);
         if (b64) {
           try {
-            const aiReport = await analyzePhotoWithGemini({
-              base64: b64,
-              mimeType: imageMimeType,
-              apiKey: geminiApiKey,
-              existingCards: existingCardsForCheck,
-            });
-            applyReport(aiReport);
-            return;
+            if (hasManagedProxy && (aiProvider === 'proxy' || !hasPrimaryKey)) {
+              const proxyReport = await analyzePhotoWithProxy({
+                base64: b64,
+                mimeType: imageMimeType,
+                proxyUrl: aiProxyUrl,
+                userEmail,
+                userName,
+                existingCards: existingCardsForCheck,
+              });
+              applyReport(proxyReport);
+              return;
+            }
+            if (aiProvider === 'gemini' && geminiApiKey.trim()) {
+              const aiReport = await analyzePhotoWithGemini({
+                base64: b64,
+                mimeType: imageMimeType,
+                apiKey: geminiApiKey,
+                existingCards: existingCardsForCheck,
+              });
+              applyReport(aiReport);
+              return;
+            }
+            if (aiProvider === 'openrouter' && openRouterApiKey.trim()) {
+              const aiReport = await analyzePhotoWithOpenRouter({
+                base64: b64,
+                mimeType: imageMimeType,
+                apiKey: openRouterApiKey,
+                existingCards: existingCardsForCheck,
+              });
+              applyReport(aiReport);
+              return;
+            }
           } catch (aiErr) {
             const msg = aiErr instanceof Error ? aiErr.message : 'AI request failed';
-            // Fall back to offline OCR if available on web, otherwise show clear error.
+            // Try secondary AI provider if configured, then offline OCR on web.
+            try {
+              if (hasFallbackOpenRouter) {
+                const alt = await analyzePhotoWithOpenRouter({
+                  base64: b64,
+                  mimeType: imageMimeType,
+                  apiKey: openRouterApiKey,
+                  existingCards: existingCardsForCheck,
+                });
+                alt.warnings.unshift(`Gemini fell back to OpenRouter: ${msg}`);
+                applyReport(alt);
+                return;
+              }
+              if (hasFallbackGemini) {
+                const alt = await analyzePhotoWithGemini({
+                  base64: b64,
+                  mimeType: imageMimeType,
+                  apiKey: geminiApiKey,
+                  existingCards: existingCardsForCheck,
+                });
+                alt.warnings.unshift(`OpenRouter fell back to Gemini: ${msg}`);
+                applyReport(alt);
+                return;
+              }
+            } catch {
+              // continue to offline OCR fallback
+            }
+
             try {
               const ocrReport = await analyzePhotoWithOfflineOcr({
                 imageUri,
                 existingCards: existingCardsForCheck,
               });
-              ocrReport.warnings.unshift(`Gemini AI fell back to offline OCR: ${msg}`);
+              ocrReport.warnings.unshift(`AI vision fell back to offline OCR: ${msg}`);
               applyReport(ocrReport);
               return;
             } catch {
@@ -176,7 +278,7 @@ export function ImportReportScreen({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Could not analyze photo. Try pasting text or adding a Gemini API key in Settings.'
+          : 'Could not analyze photo. Connect a free Gemini/OpenRouter key above or paste text below.'
       );
     } finally {
       setAnalyzing(false);
@@ -193,7 +295,11 @@ export function ImportReportScreen({
     applyReport(textReport);
   }
 
-  function updateCandidate(id: string, field: 'term' | 'translation', value: string) {
+  function updateCandidate(
+    id: string,
+    field: 'term' | 'pronunciation' | 'translation',
+    value: string
+  ) {
     setReport((prev) =>
       prev
         ? {
@@ -324,6 +430,7 @@ export function ImportReportScreen({
       newDeckColor,
       cardsToAdd: validSelected.map((c) => ({
         term: c.term.trim(),
+        pronunciation: c.pronunciation?.trim() || undefined,
         translation: c.translation.trim(),
       })),
     });
@@ -467,25 +574,119 @@ export function ImportReportScreen({
               )}
             </View>
 
-            <View style={styles.modeBanner}>
+            <Pressable
+              style={styles.modeBanner}
+              onPress={() => setShowQuickAiBox((v) => !v)}
+            >
               <Ionicons
-                name={geminiApiKey.trim() ? 'sparkles' : 'scan-outline'}
+                name={hasAnyAi ? 'sparkles' : 'scan-outline'}
                 size={20}
-                color={geminiApiKey.trim() ? colors.purple : colors.orange}
+                color={hasAnyAi ? colors.purple : colors.orange}
               />
               <View style={styles.grow}>
                 <Text style={styles.modeTitle}>
-                  {geminiApiKey.trim()
-                    ? 'Gemini AI Vision Ready'
-                    : 'Offline OCR & Smart Text Mode'}
+                  {hasManagedProxy
+                    ? 'Managed Cloud AI Ready (Zero Setup)'
+                    : hasAnyAi
+                    ? `${aiProvider === 'gemini' ? 'Gemini Free' : 'OpenRouter Free'} AI Vision Ready`
+                    : 'Offline OCR Only (Cannot Translate)'}
                 </Text>
                 <Text style={styles.modeSub}>
-                  {geminiApiKey.trim()
-                    ? 'AI will read photos on web & mobile and write a full pre-save report.'
-                    : 'Add a free Gemini API key in Settings for mobile & handwritten AI scanning.'}
+                  {hasManagedProxy
+                    ? 'Connected via owner proxy — supports eng - spell - kz & handwriting automatically.'
+                    : hasAnyAi
+                    ? 'Understands 2-column & 3-column (eng - spell - kz) sheets. Tap to edit.'
+                    : 'Offline OCR reads printed text on web only. Tap here to connect free AI or a proxy.'}
                 </Text>
               </View>
-            </View>
+              <Ionicons
+                name={showQuickAiBox ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color={colors.muted}
+              />
+            </Pressable>
+
+            {showQuickAiBox && (
+              <View style={styles.cardBox}>
+                <View style={styles.segmentRow}>
+                  <Pressable
+                    style={[
+                      styles.segmentBtn,
+                      aiProvider === 'gemini' && styles.segmentActive,
+                    ]}
+                    onPress={() => {
+                      onSaveAiConfig({ aiProvider: 'gemini' });
+                      setKeyStatusMsg(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        aiProvider === 'gemini' && styles.segmentTextActive,
+                      ]}
+                    >
+                      Gemini Free
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.segmentBtn,
+                      aiProvider === 'openrouter' && styles.segmentActive,
+                    ]}
+                    onPress={() => {
+                      onSaveAiConfig({ aiProvider: 'openrouter' });
+                      setKeyStatusMsg(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        aiProvider === 'openrouter' && styles.segmentTextActive,
+                      ]}
+                    >
+                      OpenRouter Free
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <TextInput
+                  value={aiProvider === 'gemini' ? geminiApiKey : openRouterApiKey}
+                  onChangeText={(val) => {
+                    if (aiProvider === 'gemini') {
+                      onSaveAiConfig({ geminiApiKey: val.trim() });
+                    } else {
+                      onSaveAiConfig({ openRouterApiKey: val.trim() });
+                    }
+                    setKeyStatusMsg(null);
+                  }}
+                  placeholder={
+                    aiProvider === 'gemini'
+                      ? 'Paste free Gemini API key (aistudio.google.com/apikey)'
+                      : 'Paste free OpenRouter API key (openrouter.ai/keys)'
+                  }
+                  placeholderTextColor={colors.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[styles.input, { marginTop: 10 }]}
+                />
+
+                <Pressable
+                  style={[styles.secondaryBtn, { marginTop: 10, padding: 11 }]}
+                  disabled={testingKey}
+                  onPress={runQuickVerify}
+                >
+                  <Text style={styles.secondaryBtnText}>
+                    {testingKey ? 'Verifying connection...' : 'Verify Free AI Connection'}
+                  </Text>
+                </Pressable>
+
+                {keyStatusMsg && (
+                  <Text style={[styles.modeSub, { marginTop: 8, color: colors.ink }]}>
+                    {keyStatusMsg}
+                  </Text>
+                )}
+              </View>
+            )}
 
             <View style={styles.photoBtnRow}>
               <Pressable style={styles.photoActionBtn} onPress={() => pickPhoto(true)}>
@@ -553,13 +754,23 @@ export function ImportReportScreen({
               <View style={styles.reportHeaderRow}>
                 <View style={styles.sourcePill}>
                   <Ionicons
-                    name={report.source === 'gemini' ? 'sparkles' : 'document-text-outline'}
+                    name={
+                      report.source === 'proxy' ||
+                      report.source === 'gemini' ||
+                      report.source === 'openrouter'
+                        ? 'sparkles'
+                        : 'document-text-outline'
+                    }
                     size={14}
                     color={colors.purple}
                   />
                   <Text style={styles.sourcePillText}>
-                    {report.source === 'gemini'
-                      ? 'AI Vision Report'
+                    {report.source === 'proxy'
+                      ? `Managed AI (${report.modelUsed ?? 'free'})`
+                      : report.source === 'gemini'
+                      ? `Gemini (${report.modelUsed ?? 'free'})`
+                      : report.source === 'openrouter'
+                      ? `OpenRouter (${report.modelUsed ?? 'free'})`
                       : report.source === 'ocr'
                       ? 'Offline OCR Report'
                       : 'Text Parser Report'}
@@ -790,6 +1001,15 @@ export function ImportReportScreen({
                       placeholderTextColor={colors.muted}
                       style={styles.rowInput}
                     />
+                    {(item.pronunciation !== undefined && item.pronunciation !== '') && (
+                      <TextInput
+                        value={item.pronunciation}
+                        onChangeText={(val) => updateCandidate(item.id, 'pronunciation', val)}
+                        placeholder="Spelling / pronunciation (optional)"
+                        placeholderTextColor={colors.muted}
+                        style={[styles.rowInput, { marginTop: 6 }]}
+                      />
+                    )}
                     <TextInput
                       value={item.translation}
                       onChangeText={(val) => updateCandidate(item.id, 'translation', val)}

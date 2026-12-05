@@ -18,3 +18,7 @@ npm-debug.*
 yarn-debug.*
 yarn-error.*
 .DS_Store
+
+# OCR benchmark artifacts
+tests/ocr-bench/images/
+tests/ocr-bench/.cache/

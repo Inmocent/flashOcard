@@ -9,6 +9,16 @@ export type Screen =
   | 'match'
   | 'quiz';
 
+export type AiProvider = 'proxy' | 'gemini' | 'openrouter';
+
+export type AuthUser = {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+};
+
 export type Deck = {
   id: string;
   title: string;
@@ -23,6 +33,7 @@ export type Card = {
   id: string;
   deckId: string;
   term: string;
+  pronunciation?: string;
   translation: string;
   dueAt: number;
   interval: number;
@@ -36,6 +47,7 @@ export type Confidence = 'high' | 'medium' | 'low';
 export type ScanCandidate = {
   id: string;
   term: string;
+  pronunciation?: string;
   translation: string;
   selected: boolean;
   confidence: Confidence;
@@ -59,7 +71,8 @@ export type SkippedItem = {
 };
 
 export type ScanReport = {
-  source: 'gemini' | 'ocr' | 'text';
+  source: 'proxy' | 'gemini' | 'openrouter' | 'ocr' | 'text';
+  modelUsed?: string;
   suggestedDeckTitle: string;
   detectedLanguage: Language;
   overallSummary: string;
@@ -94,6 +107,7 @@ export type GroupPeer = {
 
 export type ProfileStats = {
   displayName: string;
+  email?: string;
   xp: number;
   weeklyXp: number;
   weekKey: string | null;
@@ -116,7 +130,11 @@ export type ProfileStats = {
 export type AppSettings = {
   appLanguage: 'English' | 'Русский';
   reviewBeforeSave: boolean;
+  aiProvider: AiProvider;
+  aiProxyUrl: string;
+  accessWebhookUrl: string;
   geminiApiKey: string;
+  openRouterApiKey: string;
   soundEnabled: boolean;
 };
 

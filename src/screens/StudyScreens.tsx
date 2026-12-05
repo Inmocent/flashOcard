@@ -95,6 +95,9 @@ export function FlashcardsScreen({
         <Pressable onPress={() => setRevealed(true)} style={styles.flashCard}>
           <Text style={styles.cardLabel}>TERM</Text>
           <Text style={styles.flashTerm}>{card.term}</Text>
+          {card.pronunciation ? (
+            <Text style={styles.flashPronunciation}>{card.pronunciation}</Text>
+          ) : null}
           {revealed ? (
             <>
               <View style={styles.divider} />
@@ -322,6 +325,7 @@ const styles = StyleSheet.create({
   },
   cardLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
   flashTerm: { color: colors.ink, fontSize: 30, fontWeight: '800', textAlign: 'center', marginTop: 10 },
+  flashPronunciation: { color: colors.purple, fontSize: 15, fontWeight: '600', textAlign: 'center', marginTop: 6 },
   tapHint: { color: colors.purple, fontWeight: '700', marginTop: 36 },
   divider: { width: 60, height: 2, backgroundColor: colors.line, marginVertical: 22 },
   flashTranslation: { color: colors.purple, fontWeight: '800', fontSize: 24, textAlign: 'center', marginTop: 10 },

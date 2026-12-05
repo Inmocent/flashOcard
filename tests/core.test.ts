@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Card, Deck, ProfileStats } from '../src/types';
 import {
+  authenticateAccountInMemory,
+  registerAccountInMemory,
+} from '../src/utils/authCore';
+import {
   decodeDeckShareCode,
   encodeDeckShareCode,
   materializeSharedDeck,
@@ -100,6 +104,71 @@ test('buildReportFromText detects Kazakh characters accurately', () => {
   assert.equal(report.detectedLanguage, 'Kazakh');
   assert.equal(report.candidates.length, 2);
   assert.equal(report.warnings.length, 1);
+});
+
+test('buildReportFromText splits two-column rows collapsed by OCR', () => {
+  // Column layouts OCR as one line when the gutter collapses to 2+ spaces.
+  const wide = buildReportFromText(
+    'Negotiation  Келіссөз\nAgreement   Келісім',
+    [],
+    'ocr'
+  );
+  assert.equal(wide.candidates.length, 2);
+  assert.equal(wide.candidates[0].term, 'Negotiation');
+  assert.equal(wide.candidates[0].translation, 'Келіссөз');
+
+  // Single space survives when scripts differ across the boundary.
+  const tight = buildReportFromText('Market Нарық\nMoney Ақша', [], 'ocr');
+  assert.equal(tight.candidates.length, 2);
+  assert.equal(tight.candidates[1].term, 'Money');
+  assert.equal(tight.candidates[1].translation, 'Ақша');
+});
+
+test('buildReportFromText pairs adjacent term/translation OCR lines', () => {
+  const report = buildReportFromText(
+    'Trade\nСауда\nCustomer\nТұтынушы',
+    [],
+    'ocr'
+  );
+  assert.equal(report.candidates.length, 2);
+  assert.equal(report.candidates[0].term, 'Trade');
+  assert.equal(report.candidates[0].translation, 'Сауда');
+  assert.equal(report.candidates[1].term, 'Customer');
+  assert.ok(report.candidates[1].note);
+  assert.equal(report.skipped.filter((s) => s.reason === 'missing_translation').length, 0);
+});
+
+test('buildReportFromText gates low-confidence OCR lines out of To Add', () => {
+  const report = buildReportFromText('', [], 'ocr', {
+    lines: [
+      { text: 'Service — Қызмет', confidence: 92 },
+      { text: 'Quality — Сапа', confidence: 60 },
+      { text: 'roo LP турҮ!е — мацайсту', confidence: 25 },
+    ],
+  });
+
+  // Confident line lands in To Add with a high badge.
+  assert.equal(report.candidates.length, 2);
+  assert.equal(report.candidates[0].confidence, 'high');
+  // Mid confidence is still added but flagged for review.
+  assert.equal(report.candidates[1].confidence, 'low');
+  // Garbage does NOT become a card — it waits in the rescue list instead.
+  assert.equal(
+    report.skipped.filter((s) => s.reason === 'unclear').length,
+    1
+  );
+});
+
+test('buildReportFromText handles dash misreads and script-boundary hyphens', () => {
+  const report = buildReportFromText(
+    'Report -- Есеп\nDeadline ~ Мерзім\nword-Слово',
+    [],
+    'text'
+  );
+  const pairs = report.candidates.map((c) => `${c.term}=${c.translation}`);
+  assert.ok(pairs.includes('Report=Есеп'));
+  assert.ok(pairs.includes('Deadline=Мерзім'));
+  assert.ok(pairs.includes('word=Слово'));
 });
 
 test('awardXp and Streak Freeze protect streaks across 1 missed day', () => {
@@ -259,4 +328,69 @@ test('deckShare roundtrips UTF-8 Russian and Kazakh decks cleanly', () => {
   assert.equal(materialized.cards.length, 2);
 
   assert.throws(() => decodeDeckShareCode('FC1:invalid_base64!!!'));
+});
+
+test('buildReportFromText handles 3-column eng - spell - kz formats', () => {
+  const inline = buildReportFromText(
+    [
+      'resilience - [rɪˈzɪlɪəns] - төзімділік',
+      'achieve — ачив — қол жеткізу',
+      'Negotiation  /nɪˌɡəʊʃiˈeɪʃn/  Келіссөз',
+    ].join('\n'),
+    [],
+    'text'
+  );
+
+  assert.equal(inline.candidates.length, 3);
+  assert.equal(inline.candidates[0].term, 'resilience');
+  assert.equal(inline.candidates[0].pronunciation, '[rɪˈzɪlɪəns]');
+  assert.equal(inline.candidates[0].translation, 'төзімділік');
+
+  assert.equal(inline.candidates[1].term, 'achieve');
+  assert.equal(inline.candidates[1].pronunciation, 'ачив');
+  assert.equal(inline.candidates[1].translation, 'қол жеткізу');
+
+  assert.equal(inline.candidates[2].term, 'Negotiation');
+  assert.equal(inline.candidates[2].pronunciation, '/nɪˌɡəʊʃiˈeɪʃn/');
+  assert.equal(inline.candidates[2].translation, 'Келіссөз');
+
+  const stacked = buildReportFromText(
+    ['achieve', '[əˈtʃiːv]', 'қол жеткізу'].join('\n'),
+    [],
+    'ocr'
+  );
+  assert.equal(stacked.candidates.length, 1);
+  assert.equal(stacked.candidates[0].term, 'achieve');
+  assert.equal(stacked.candidates[0].pronunciation, '[əˈtʃiːv]');
+  assert.equal(stacked.candidates[0].translation, 'қол жеткізу');
+});
+
+test('authCore registers and verifies user accounts cleanly', () => {
+  const { users, user } = registerAccountInMemory([], {
+    name: 'Ermek',
+    email: 'Ermek@Example.com',
+    password: 'secret',
+  });
+  assert.equal(user.email, 'ermek@example.com');
+  assert.notEqual(user.passwordHash, 'secret');
+
+  const signedIn = authenticateAccountInMemory(users, {
+    email: 'ermek@example.com',
+    password: 'secret',
+  });
+  assert.equal(signedIn.id, user.id);
+
+  assert.throws(() =>
+    registerAccountInMemory(users, {
+      name: 'Dup',
+      email: 'ermek@example.com',
+      password: 'secret',
+    })
+  );
+  assert.throws(() =>
+    authenticateAccountInMemory(users, {
+      email: 'ermek@example.com',
+      password: 'wrong',
+    })
+  );
 });

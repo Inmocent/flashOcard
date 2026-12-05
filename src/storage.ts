@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppSettings, Card, Deck, ProfileStats, SavedAppState } from './types';
+import { AppSettings, AuthUser, Card, Deck, ProfileStats, SavedAppState } from './types';
+import { accountStorageSuffix } from './utils/auth';
 import {
   createDailyQuests,
   DAY_MS,
@@ -33,6 +34,7 @@ export const starterCards: Card[] = [
     id: '1',
     deckId: 'medical',
     term: 'Hemostasis',
+    pronunciation: '[ˌhiːməʊˈsteɪsɪs]',
     translation: 'Гемостаз',
     dueAt: 0,
     interval: 0,
@@ -44,6 +46,7 @@ export const starterCards: Card[] = [
     id: '2',
     deckId: 'medical',
     term: 'Inflammation',
+    pronunciation: '[ˌɪnfləˈmeɪʃn]',
     translation: 'Воспаление',
     dueAt: 0,
     interval: 0,
@@ -55,6 +58,7 @@ export const starterCards: Card[] = [
     id: '3',
     deckId: 'medical',
     term: 'Diagnosis',
+    pronunciation: '[ˌdaɪəɡˈnəʊsɪs]',
     translation: 'Диагноз',
     dueAt: Date.now() + DAY_MS,
     interval: 1,
@@ -66,6 +70,7 @@ export const starterCards: Card[] = [
     id: '4',
     deckId: 'medical',
     term: 'Resilience',
+    pronunciation: '[rɪˈzɪlɪəns]',
     translation: 'Устойчивость',
     dueAt: 0,
     interval: 0,
@@ -77,6 +82,7 @@ export const starterCards: Card[] = [
     id: '5',
     deckId: 'kazakh',
     term: 'Negotiation',
+    pronunciation: '[nɪˌɡəʊʃiˈeɪʃn]',
     translation: 'Келіссөз',
     dueAt: 0,
     interval: 0,
@@ -88,6 +94,7 @@ export const starterCards: Card[] = [
     id: '6',
     deckId: 'kazakh',
     term: 'Agreement',
+    pronunciation: '[əˈɡriːmənt]',
     translation: 'Келісім',
     dueAt: 0,
     interval: 0,
@@ -128,10 +135,41 @@ export function getEnvGeminiKey(): string {
   }
 }
 
+export function getEnvOpenRouterKey(): string {
+  try {
+    return (process.env.EXPO_PUBLIC_OPENROUTER_API_KEY ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+const DEFAULT_AI_PROXY_URL = 'https://flashcard-ai-proxy.inmocent.workers.dev';
+
+export function getEnvAiProxyUrl(): string {
+  try {
+    const envUrl = (process.env.EXPO_PUBLIC_AI_PROXY_URL ?? '').trim();
+    return envUrl || DEFAULT_AI_PROXY_URL;
+  } catch {
+    return DEFAULT_AI_PROXY_URL;
+  }
+}
+
+export function getEnvAccessWebhookUrl(): string {
+  try {
+    return (process.env.EXPO_PUBLIC_ACCESS_WEBHOOK_URL ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export const defaultSettings: AppSettings = {
   appLanguage: 'English',
   reviewBeforeSave: true,
+  aiProvider: getEnvAiProxyUrl() ? 'proxy' : 'gemini',
+  aiProxyUrl: getEnvAiProxyUrl(),
+  accessWebhookUrl: getEnvAccessWebhookUrl(),
   geminiApiKey: getEnvGeminiKey(),
+  openRouterApiKey: getEnvOpenRouterKey(),
   soundEnabled: true,
 };
 
@@ -144,6 +182,10 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
       id: c.id,
       deckId: c.deckId,
       term: c.term,
+      pronunciation:
+        typeof c.pronunciation === 'string' && c.pronunciation.trim()
+          ? c.pronunciation.trim()
+          : undefined,
       translation: c.translation,
       dueAt: typeof c.dueAt === 'number' ? c.dueAt : 0,
       interval: typeof c.interval === 'number' ? c.interval : 0,
@@ -156,20 +198,52 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
     }));
 }
 
-export async function loadAppState(): Promise<SavedAppState> {
+function accountKey(user?: AuthUser | null): string {
+  if (!user) return STORAGE_KEY_V4;
+  return `${STORAGE_KEY_V4}-${accountStorageSuffix(user.email)}`;
+}
+
+export async function loadAppState(user?: AuthUser | null): Promise<SavedAppState> {
+  const key = accountKey(user);
+  const fallbackName = user?.name || defaultStats.displayName;
+  const fallbackEmail = user?.email;
+
   try {
-    const v4 = await AsyncStorage.getItem(STORAGE_KEY_V4);
-    if (v4) {
-      const parsed = JSON.parse(v4) as Partial<SavedAppState>;
+    const raw =
+      (await AsyncStorage.getItem(key)) ??
+      (user ? await AsyncStorage.getItem(STORAGE_KEY_V4) : null);
+
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedAppState>;
       return {
         decks: Array.isArray(parsed.decks) && parsed.decks.length ? parsed.decks : starterDecks,
         cards: Array.isArray(parsed.cards) ? normalizeCards(parsed.cards) : starterCards,
-        stats: syncDailyStats({ ...defaultStats, ...(parsed.stats ?? {}) }),
-        settings: {
-          ...defaultSettings,
-          ...(parsed.settings ?? {}),
-          geminiApiKey: parsed.settings?.geminiApiKey || getEnvGeminiKey(),
-        },
+        stats: syncDailyStats({
+          ...defaultStats,
+          ...(parsed.stats ?? {}),
+          displayName: user?.name || parsed.stats?.displayName || fallbackName,
+          email: fallbackEmail || parsed.stats?.email,
+        }),
+        settings: (() => {
+          const merged = {
+            ...defaultSettings,
+            ...(parsed.settings ?? {}),
+            aiProxyUrl: parsed.settings?.aiProxyUrl || getEnvAiProxyUrl(),
+            accessWebhookUrl:
+              parsed.settings?.accessWebhookUrl || getEnvAccessWebhookUrl(),
+            geminiApiKey: parsed.settings?.geminiApiKey || getEnvGeminiKey(),
+            openRouterApiKey:
+              parsed.settings?.openRouterApiKey || getEnvOpenRouterKey(),
+          };
+          if (
+            merged.aiProxyUrl &&
+            !merged.geminiApiKey &&
+            !merged.openRouterApiKey
+          ) {
+            merged.aiProvider = 'proxy';
+          }
+          return merged;
+        })(),
       };
     }
 
@@ -179,7 +253,7 @@ export async function loadAppState(): Promise<SavedAppState> {
       return {
         decks: Array.isArray(legacy.decks) && legacy.decks.length ? legacy.decks : starterDecks,
         cards: Array.isArray(legacy.cards) ? normalizeCards(legacy.cards) : starterCards,
-        stats: defaultStats,
+        stats: { ...defaultStats, displayName: fallbackName, email: fallbackEmail },
         settings: defaultSettings,
       };
     }
@@ -190,14 +264,17 @@ export async function loadAppState(): Promise<SavedAppState> {
   return {
     decks: starterDecks,
     cards: starterCards,
-    stats: defaultStats,
+    stats: { ...defaultStats, displayName: fallbackName, email: fallbackEmail },
     settings: defaultSettings,
   };
 }
 
-export async function saveAppState(state: SavedAppState): Promise<void> {
+export async function saveAppState(
+  state: SavedAppState,
+  user?: AuthUser | null
+): Promise<void> {
   try {
-    await AsyncStorage.setItem(STORAGE_KEY_V4, JSON.stringify(state));
+    await AsyncStorage.setItem(accountKey(user), JSON.stringify(state));
   } catch {
     // Best-effort persistence.
   }

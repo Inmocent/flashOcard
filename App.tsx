@@ -16,6 +16,7 @@ import {
   PinLockScreen,
   ShareDeckModal,
 } from './src/components/GroupModals';
+import { AuthScreen } from './src/screens/AuthScreen';
 import {
   DeckScreen,
   ManualCardScreen,
@@ -35,7 +36,9 @@ import {
 } from './src/storage';
 import { colors, deckColors, LANGUAGES } from './src/theme';
 import {
+  AiProvider,
   AppSettings,
+  AuthUser,
   Card,
   Deck,
   GroupPeer,
@@ -44,6 +47,11 @@ import {
   Screen,
   Tab,
 } from './src/types';
+import {
+  loadActiveUser,
+  loadStoredUsers,
+  signOutUser,
+} from './src/utils/auth';
 import {
   materializeSharedDeck,
   SharedDeckPayload,
@@ -65,6 +73,8 @@ import {
 
 export default function App() {
   const [hydrated, setHydrated] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [hasExistingAccounts, setHasExistingAccounts] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [tab, setTab] = useState<Tab>('home');
   const [screen, setScreen] = useState<Screen>('home');
@@ -89,24 +99,33 @@ export default function App() {
 
   const [sessionCards, setSessionCards] = useState<Card[]>([]);
 
-  useEffect(() => {
-    loadAppState().then((loaded) => {
-      setDecks(loaded.decks);
-      setCards(loaded.cards);
-      setStats(loaded.stats);
-      setSettings(loaded.settings);
-      setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
-      if (!loaded.stats.invitePin) {
-        setUnlocked(true);
-      }
-      setHydrated(true);
-    });
+  const hydrateForUser = useCallback(async (user: AuthUser | null) => {
+    const loaded = await loadAppState(user);
+    setDecks(loaded.decks);
+    setCards(loaded.cards);
+    setStats(loaded.stats);
+    setSettings(loaded.settings);
+    setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
+    setUnlocked(!loaded.stats.invitePin);
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
-    saveAppState({ decks, cards, stats, settings });
-  }, [hydrated, decks, cards, stats, settings]);
+    Promise.all([loadActiveUser(), loadStoredUsers()]).then(
+      async ([active, allUsers]) => {
+        setHasExistingAccounts(allUsers.length > 0);
+        setAuthUser(active);
+        if (active) {
+          await hydrateForUser(active);
+        }
+        setHydrated(true);
+      }
+    );
+  }, [hydrateForUser]);
+
+  useEffect(() => {
+    if (!hydrated || !authUser) return;
+    saveAppState({ decks, cards, stats, settings }, authUser);
+  }, [hydrated, authUser, decks, cards, stats, settings]);
 
   const applyBadgeCheck = useCallback(
     (nextStats: ProfileStats, currentCards: Card[]): ProfileStats => {
@@ -185,7 +204,11 @@ export default function App() {
       newDeckTitle: string;
       newDeckLanguage: Language;
       newDeckColor: string;
-      cardsToAdd: Array<{ term: string; translation: string }>;
+      cardsToAdd: Array<{
+        term: string;
+        pronunciation?: string;
+        translation: string;
+      }>;
     }) => {
       let targetId = params.existingDeckId;
       let createdNew = false;
@@ -207,6 +230,7 @@ export default function App() {
         id: makeId(),
         deckId: targetId,
         term: item.term,
+        pronunciation: item.pronunciation,
         translation: item.translation,
         dueAt: 0,
         interval: 0,
@@ -442,6 +466,61 @@ export default function App() {
     }));
   }, []);
 
+  const handleAuthenticated = useCallback(
+    async (params: {
+      user: AuthUser;
+      aiProvider: AiProvider;
+      aiProxyUrl: string;
+      geminiApiKey: string;
+      openRouterApiKey: string;
+    }) => {
+      setAuthUser(params.user);
+      setHasExistingAccounts(true);
+      const loaded = await loadAppState(params.user);
+      const nextSettings: AppSettings = {
+        ...loaded.settings,
+        aiProvider: params.aiProvider,
+        aiProxyUrl: params.aiProxyUrl || loaded.settings.aiProxyUrl,
+        geminiApiKey: params.geminiApiKey || loaded.settings.geminiApiKey,
+        openRouterApiKey:
+          params.openRouterApiKey || loaded.settings.openRouterApiKey,
+      };
+      setDecks(loaded.decks);
+      setCards(loaded.cards);
+      setStats({
+        ...loaded.stats,
+        displayName: params.user.name,
+        email: params.user.email,
+      });
+      setSettings(nextSettings);
+      setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
+      setUnlocked(!loaded.stats.invitePin);
+      setScreen('home');
+      setTab('home');
+    },
+    []
+  );
+
+  const handleSignOut = useCallback(async () => {
+    await signOutUser();
+    setAuthUser(null);
+    setScreen('home');
+    setTab('home');
+  }, []);
+
+  if (!hydrated) {
+    return <SafeAreaView style={styles.safe} />;
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        hasExistingAccounts={hasExistingAccounts}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   if (hydrated && stats.invitePin && !unlocked) {
     return (
       <PinLockScreen
@@ -488,7 +567,15 @@ export default function App() {
         cards={cards}
         initialDeckId={selectedDeckId}
         initialMode={importInitialMode}
+        userEmail={authUser?.email}
+        userName={authUser?.name}
+        aiProvider={settings.aiProvider}
+        aiProxyUrl={settings.aiProxyUrl}
         geminiApiKey={settings.geminiApiKey}
+        openRouterApiKey={settings.openRouterApiKey}
+        onSaveAiConfig={(patch) =>
+          setSettings((prev) => ({ ...prev, ...patch }))
+        }
         onBack={() => setScreen('home')}
         onConfirmSave={handleConfirmImport}
       />
@@ -760,12 +847,14 @@ export default function App() {
           <SettingsScreen
             cardCount={cards.length}
             deckCount={decks.length}
+            authUser={authUser}
             stats={stats}
             settings={settings}
             onUpdateStats={(patch) => setStats((prev) => ({ ...prev, ...patch }))}
             onUpdateSettings={(patch) =>
               setSettings((prev) => ({ ...prev, ...patch }))
             }
+            onSignOut={handleSignOut}
             onReset={() =>
               Alert.alert(
                 'Reset local data?',

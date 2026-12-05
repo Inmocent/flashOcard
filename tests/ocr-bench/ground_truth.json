@@ -1,0 +1,1162 @@
+[
+  {
+    "name": "ru-clean",
+    "template": "A",
+    "variant": "clean",
+    "pairs": [
+      {
+        "term": "Hemostasis",
+        "translation": "Гемостаз"
+      },
+      {
+        "term": "Inflammation",
+        "translation": "Воспаление"
+      },
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru-bad0",
+    "template": "A",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Hemostasis",
+        "translation": "Гемостаз"
+      },
+      {
+        "term": "Inflammation",
+        "translation": "Воспаление"
+      },
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru-bad0-pre",
+    "template": "A",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Hemostasis",
+        "translation": "Гемостаз"
+      },
+      {
+        "term": "Inflammation",
+        "translation": "Воспаление"
+      },
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru-bad1",
+    "template": "A",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Hemostasis",
+        "translation": "Гемостаз"
+      },
+      {
+        "term": "Inflammation",
+        "translation": "Воспаление"
+      },
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru-bad1-pre",
+    "template": "A",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Hemostasis",
+        "translation": "Гемостаз"
+      },
+      {
+        "term": "Inflammation",
+        "translation": "Воспаление"
+      },
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "kz-clean",
+    "template": "A",
+    "variant": "clean",
+    "pairs": [
+      {
+        "term": "Negotiation",
+        "translation": "Келіссөз"
+      },
+      {
+        "term": "Agreement",
+        "translation": "Келісім"
+      },
+      {
+        "term": "Meeting",
+        "translation": "Кездесу"
+      },
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz-bad0",
+    "template": "A",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Negotiation",
+        "translation": "Келіссөз"
+      },
+      {
+        "term": "Agreement",
+        "translation": "Келісім"
+      },
+      {
+        "term": "Meeting",
+        "translation": "Кездесу"
+      },
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz-bad0-pre",
+    "template": "A",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Negotiation",
+        "translation": "Келіссөз"
+      },
+      {
+        "term": "Agreement",
+        "translation": "Келісім"
+      },
+      {
+        "term": "Meeting",
+        "translation": "Кездесу"
+      },
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz-bad1",
+    "template": "A",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Negotiation",
+        "translation": "Келіссөз"
+      },
+      {
+        "term": "Agreement",
+        "translation": "Келісім"
+      },
+      {
+        "term": "Meeting",
+        "translation": "Кездесу"
+      },
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz-bad1-pre",
+    "template": "A",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Negotiation",
+        "translation": "Келіссөз"
+      },
+      {
+        "term": "Agreement",
+        "translation": "Келісім"
+      },
+      {
+        "term": "Meeting",
+        "translation": "Кездесу"
+      },
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "ru2-clean",
+    "template": "B",
+    "variant": "clean",
+    "pairs": [
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru2-bad0",
+    "template": "B",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru2-bad0-pre",
+    "template": "B",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru2-bad1",
+    "template": "B",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "ru2-bad1-pre",
+    "template": "B",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Resilience",
+        "translation": "Устойчивость"
+      },
+      {
+        "term": "Muscle tissue",
+        "translation": "Мышечная ткань"
+      },
+      {
+        "term": "Blood vessel",
+        "translation": "Кровеносный сосуд"
+      },
+      {
+        "term": "Joint",
+        "translation": "Сустав"
+      },
+      {
+        "term": "Fracture",
+        "translation": "Перелом"
+      },
+      {
+        "term": "Breathing",
+        "translation": "Дыхание"
+      },
+      {
+        "term": "Digestion",
+        "translation": "Пищеварение"
+      },
+      {
+        "term": "Immunity",
+        "translation": "Иммунитет"
+      },
+      {
+        "term": "Nerve cell",
+        "translation": "Нервная клетка"
+      },
+      {
+        "term": "Skin",
+        "translation": "Кожа"
+      },
+      {
+        "term": "Heart rate",
+        "translation": "Пульс"
+      },
+      {
+        "term": "Treatment",
+        "translation": "Лечение"
+      }
+    ]
+  },
+  {
+    "name": "kz2-clean",
+    "template": "B",
+    "variant": "clean",
+    "pairs": [
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz2-bad0",
+    "template": "B",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz2-bad0-pre",
+    "template": "B",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz2-bad1",
+    "template": "B",
+    "variant": "bad",
+    "pairs": [
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  },
+  {
+    "name": "kz2-bad1-pre",
+    "template": "B",
+    "variant": "bad-preprocessed",
+    "pairs": [
+      {
+        "term": "Contract",
+        "translation": "Келісімшарт"
+      },
+      {
+        "term": "Market",
+        "translation": "Нарық"
+      },
+      {
+        "term": "Money",
+        "translation": "Ақша"
+      },
+      {
+        "term": "Price",
+        "translation": "Баға"
+      },
+      {
+        "term": "Trade",
+        "translation": "Сауда"
+      },
+      {
+        "term": "Customer",
+        "translation": "Тұтынушы"
+      },
+      {
+        "term": "Service",
+        "translation": "Қызмет"
+      },
+      {
+        "term": "Quality",
+        "translation": "Сапа"
+      },
+      {
+        "term": "Report",
+        "translation": "Есеп"
+      },
+      {
+        "term": "Responsibility",
+        "translation": "Жауапкершілік"
+      },
+      {
+        "term": "Deadline",
+        "translation": "Мерзім"
+      }
+    ]
+  }
+]

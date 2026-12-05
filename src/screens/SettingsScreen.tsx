@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,34 +11,57 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { testAiConnection } from '../services/scanner';
 import { colors } from '../theme';
-import { AppSettings, ProfileStats } from '../types';
+import { AppSettings, AuthUser, ProfileStats } from '../types';
 import { calculateLevel } from '../utils/gamification';
 
 type Props = {
   cardCount: number;
   deckCount: number;
+  authUser: AuthUser | null;
   stats: ProfileStats;
   settings: AppSettings;
   onUpdateStats: (patch: Partial<ProfileStats>) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onSignOut: () => void;
   onReset: () => void;
 };
 
 export function SettingsScreen({
   cardCount,
   deckCount,
+  authUser,
   stats,
   settings,
   onUpdateStats,
   onUpdateSettings,
+  onSignOut,
   onReset,
 }: Props) {
   const [showKey, setShowKey] = useState(false);
   const [pinDraft, setPinDraft] = useState(stats.invitePin ?? '');
   const [editingPin, setEditingPin] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiStatus, setAiStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   const levelInfo = calculateLevel(stats.xp);
+  const activeKey =
+    settings.aiProvider === 'gemini'
+      ? settings.geminiApiKey
+      : settings.openRouterApiKey;
+
+  async function runVerifyAi() {
+    setTestingAi(true);
+    setAiStatus(null);
+    const res = await testAiConnection({
+      provider: settings.aiProvider,
+      apiKey: activeKey,
+      proxyUrl: settings.aiProxyUrl,
+    });
+    setAiStatus({ ok: res.ok, message: res.message });
+    setTestingAi(false);
+  }
 
   function savePin() {
     const clean = pinDraft.replace(/[^0-9]/g, '');
@@ -59,9 +84,16 @@ export function SettingsScreen({
           <Text style={styles.levelText}>LVL {levelInfo.level}</Text>
         </View>
         <Text style={styles.heroTitle}>{stats.displayName || 'Study Group'}</Text>
+        {authUser?.email ? (
+          <Text style={styles.heroEmail}>{authUser.email}</Text>
+        ) : null}
         <Text style={styles.heroSub}>
           {stats.xp} Total XP · {stats.dailyStreak} day streak · {deckCount} decks · {cardCount} cards
         </Text>
+        <Pressable style={styles.signOutBtn} onPress={onSignOut}>
+          <Ionicons name="log-out-outline" size={16} color={colors.purple} />
+          <Text style={styles.signOutText}>Switch Account / Sign Out</Text>
+        </Pressable>
       </View>
 
       {/* PROFILE & GAMIFICATION */}
@@ -101,26 +133,154 @@ export function SettingsScreen({
       </View>
 
       {/* AI PHOTO SCANNER */}
-      <Text style={styles.sectionLabel}>AI PHOTO SCANNER (GEMINI VISION)</Text>
+      <Text style={styles.sectionLabel}>FREE AI PHOTO SCANNER</Text>
       <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.fieldLabel}>Gemini API Key</Text>
-          <Pressable onPress={() => setShowKey((s) => !s)}>
-            <Text style={styles.linkText}>{showKey ? 'Hide' : 'Show'}</Text>
+        <View style={styles.goalRow}>
+          <Pressable
+            style={[
+              styles.goalChip,
+              settings.aiProvider === 'proxy' && styles.goalChipActive,
+            ]}
+            onPress={() => {
+              onUpdateSettings({ aiProvider: 'proxy' });
+              setAiStatus(null);
+            }}
+          >
+            <Text
+              style={[
+                styles.goalChipText,
+                settings.aiProvider === 'proxy' && styles.goalChipTextActive,
+              ]}
+            >
+              Owner Proxy
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.goalChip,
+              settings.aiProvider === 'gemini' && styles.goalChipActive,
+            ]}
+            onPress={() => {
+              onUpdateSettings({ aiProvider: 'gemini' });
+              setAiStatus(null);
+            }}
+          >
+            <Text
+              style={[
+                styles.goalChipText,
+                settings.aiProvider === 'gemini' && styles.goalChipTextActive,
+              ]}
+            >
+              Gemini
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.goalChip,
+              settings.aiProvider === 'openrouter' && styles.goalChipActive,
+            ]}
+            onPress={() => {
+              onUpdateSettings({ aiProvider: 'openrouter' });
+              setAiStatus(null);
+            }}
+          >
+            <Text
+              style={[
+                styles.goalChipText,
+                settings.aiProvider === 'openrouter' && styles.goalChipTextActive,
+              ]}
+            >
+              OpenRouter
+            </Text>
           </Pressable>
         </View>
+
+        <View style={[styles.rowBetween, { marginTop: 14 }]}>
+          <Text style={styles.fieldLabel}>
+            {settings.aiProvider === 'proxy'
+              ? 'Managed Proxy URL'
+              : settings.aiProvider === 'gemini'
+              ? 'Gemini API Key'
+              : 'OpenRouter API Key'}
+          </Text>
+          {settings.aiProvider !== 'proxy' && (
+            <Pressable onPress={() => setShowKey((s) => !s)}>
+              <Text style={styles.linkText}>{showKey ? 'Hide' : 'Show'}</Text>
+            </Pressable>
+          )}
+        </View>
         <TextInput
-          value={settings.geminiApiKey}
-          onChangeText={(val) => onUpdateSettings({ geminiApiKey: val.trim() })}
-          secureTextEntry={!showKey}
+          value={
+            settings.aiProvider === 'proxy' ? settings.aiProxyUrl : activeKey
+          }
+          onChangeText={(val) => {
+            if (settings.aiProvider === 'proxy') {
+              onUpdateSettings({ aiProxyUrl: val.trim() });
+            } else if (settings.aiProvider === 'gemini') {
+              onUpdateSettings({ geminiApiKey: val.trim() });
+            } else {
+              onUpdateSettings({ openRouterApiKey: val.trim() });
+            }
+            setAiStatus(null);
+          }}
+          secureTextEntry={settings.aiProvider !== 'proxy' && !showKey}
           autoCapitalize="none"
           autoCorrect={false}
-          placeholder="AIza... (or set EXPO_PUBLIC_GEMINI_API_KEY)"
+          placeholder={
+            settings.aiProvider === 'proxy'
+              ? 'https://your-worker.workers.dev'
+              : settings.aiProvider === 'gemini'
+              ? 'AIza... (or EXPO_PUBLIC_GEMINI_API_KEY)'
+              : 'sk-or-... (or EXPO_PUBLIC_OPENROUTER_API_KEY)'
+          }
           placeholderTextColor={colors.muted}
           style={styles.input}
         />
+
+        <View style={[styles.goalRow, { marginTop: 10 }]}>
+          {settings.aiProvider !== 'proxy' && (
+            <Pressable
+              style={styles.smallBtn}
+              onPress={() =>
+                Linking.openURL(
+                  settings.aiProvider === 'gemini'
+                    ? 'https://aistudio.google.com/apikey'
+                    : 'https://openrouter.ai/keys'
+                )
+              }
+            >
+              <Text style={styles.smallBtnText}>Get free key ↗</Text>
+            </Pressable>
+          )}
+          <Pressable
+            style={[styles.smallBtn, { flex: 1, alignItems: 'center' }]}
+            disabled={testingAi}
+            onPress={runVerifyAi}
+          >
+            {testingAi ? (
+              <ActivityIndicator size="small" color={colors.purple} />
+            ) : (
+              <Text style={styles.smallBtnText}>Verify AI Connection</Text>
+            )}
+          </Pressable>
+        </View>
+
+        {aiStatus && (
+          <Text
+            style={[
+              styles.helper,
+              {
+                color: aiStatus.ok ? colors.green : colors.red,
+                fontWeight: '700',
+              },
+            ]}
+          >
+            {aiStatus.message}
+          </Text>
+        )}
+
         <Text style={styles.helper}>
-          Used directly from your device to analyze scanned photos, generate the pre-save report (what will be added vs. skipped/forgot), and support Russian, Kazakh, and English handwriting. Leave empty to use offline OCR on web or text paste.
+          Supports 2-column & 3-column (eng - spell - kz) sheets. Uses free-tier Gemini (`gemini-2.5-flash` → `2.0-flash`) or free OpenRouter vision models, with offline OCR fallback on web.
         </Text>
       </View>
 
@@ -244,7 +404,19 @@ const styles = StyleSheet.create({
   },
   levelText: { color: colors.purple, fontWeight: '800', fontSize: 12, letterSpacing: 1 },
   heroTitle: { color: colors.ink, fontSize: 21, fontWeight: '800' },
+  heroEmail: { color: colors.purple, fontSize: 12, fontWeight: '700', marginTop: 2 },
   heroSub: { color: colors.muted, fontSize: 12, marginTop: 4, textAlign: 'center' },
+  signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.pale,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    marginTop: 12,
+  },
+  signOutText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
   sectionLabel: {
     color: colors.muted,
     fontSize: 10,
