@@ -412,3 +412,78 @@ export function buildReportFromText(
     warnings,
   };
 }
+
+const IPA_TOKEN_RE = /(\/[^/\n]{1,80}\/|\[[^\]\n]{1,80}\])/;
+
+/**
+ * Separates Cyrillic phonetic pronunciation (saved to deck cards) from IPA
+ * transcription (shown only in Smart Review).
+ */
+export function normalizePronunciationFields(
+  rawPronunciation: unknown,
+  rawPronunciationIpa: unknown
+): { pronunciation?: string; pronunciationIpa?: string } {
+  const rawPron =
+    typeof rawPronunciation === 'string' ? rawPronunciation.trim() : '';
+  let pronunciationIpa =
+    typeof rawPronunciationIpa === 'string' && rawPronunciationIpa.trim()
+      ? rawPronunciationIpa.trim()
+      : undefined;
+
+  if (!rawPron) {
+    return { pronunciation: undefined, pronunciationIpa };
+  }
+
+  const ipaMatch = rawPron.match(IPA_TOKEN_RE);
+  if (ipaMatch && !CYRILLIC_RE.test(ipaMatch[1])) {
+    if (!pronunciationIpa) {
+      pronunciationIpa = ipaMatch[1].trim();
+    }
+    const remainder = rawPron
+      .replace(ipaMatch[1], '')
+      .replace(/^[\s()\[\]·•\-—–,;:/|]+|[\s()\[\]·•\-—–,;:/|]+$/g, '')
+      .trim();
+
+    if (remainder && CYRILLIC_RE.test(remainder)) {
+      return { pronunciation: remainder, pronunciationIpa };
+    }
+    // Pure IPA without Cyrillic stays in pronunciationIpa only so IPA never leaks into saved deck cards.
+    return { pronunciation: undefined, pronunciationIpa };
+  }
+
+  if (!CYRILLIC_RE.test(rawPron) && LATIN_RE.test(rawPron)) {
+    // Non-Cyrillic phonetic/IPA fallback belongs in review-only IPA rather than Cyrillic deck field.
+    return {
+      pronunciation: undefined,
+      pronunciationIpa: pronunciationIpa ?? rawPron,
+    };
+  }
+
+  return { pronunciation: rawPron, pronunciationIpa };
+}
+
+/**
+ * Decides whether a failed Gemini model call should fall back to the next
+ * model in the chain (e.g. paid/frontier model unavailable on a free-tier key).
+ */
+export function shouldFallbackGeminiModel(
+  status: number,
+  errorMessage = ''
+): boolean {
+  if (status === 401) return false;
+  if (/api[_\s-]?key[_\s-]?(not[_\s-]?valid|invalid|expired)/i.test(errorMessage)) {
+    return false;
+  }
+  if (status === 403 || status === 404 || status === 429 || status === 500 || status === 503) {
+    return true;
+  }
+  if (
+    status === 400 &&
+    /(billing|tier|quota|not supported|not found|permission|unavailable|model)/i.test(
+      errorMessage
+    )
+  ) {
+    return true;
+  }
+  return false;
+}

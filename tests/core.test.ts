@@ -39,7 +39,11 @@ import {
   STREAK_FREEZE_COST,
   syncDailyStats,
 } from '../src/utils/gamification';
-import { buildReportFromText } from '../src/utils/reportParser';
+import {
+  buildReportFromText,
+  normalizePronunciationFields,
+  shouldFallbackGeminiModel,
+} from '../src/utils/reportParser';
 
 function makeBaseStats(date = new Date('2026-12-01T10:00:00')): ProfileStats {
   const key = getDateKey(date);
@@ -523,4 +527,34 @@ test('SM-2 scheduleCard grades, heatmap matrix, and session history work', () =>
     '2026-09-01'
   );
   assert.equal(veteranCols[11].days.find((d) => d.isToday)?.count, 13);
+});
+
+test('normalizePronunciationFields keeps Cyrillic for deck and IPA for Smart Review only', () => {
+  assert.deepEqual(
+    normalizePronunciationFields('ризи́лиэнс', '/rɪˈzɪlɪəns/'),
+    { pronunciation: 'ризи́лиэнс', pronunciationIpa: '/rɪˈzɪlɪəns/' }
+  );
+
+  // Combined string splits cleanly so deck card receives Cyrillic only.
+  assert.deepEqual(
+    normalizePronunciationFields('/rɪˈzɪlɪəns/ (ризи́лиэнс)', undefined),
+    { pronunciation: 'ризи́лиэнс', pronunciationIpa: '/rɪˈzɪlɪəns/' }
+  );
+
+  // Pure IPA stays in pronunciationIpa and never leaks into deck card pronunciation.
+  assert.deepEqual(
+    normalizePronunciationFields('[rɪˈzɪlɪəns]', undefined),
+    { pronunciation: undefined, pronunciationIpa: '[rɪˈzɪlɪəns]' }
+  );
+});
+
+test('shouldFallbackGeminiModel falls back on tier/quota errors but rejects invalid keys', () => {
+  assert.equal(shouldFallbackGeminiModel(403, 'Billing required for model'), true);
+  assert.equal(shouldFallbackGeminiModel(404, 'Model not found'), true);
+  assert.equal(shouldFallbackGeminiModel(429, 'Quota exceeded'), true);
+  assert.equal(shouldFallbackGeminiModel(503, 'Service unavailable'), true);
+  assert.equal(shouldFallbackGeminiModel(400, 'Model not supported on free tier'), true);
+
+  assert.equal(shouldFallbackGeminiModel(401, 'Unauthorized'), false);
+  assert.equal(shouldFallbackGeminiModel(400, 'API key not valid. Please pass a valid API key.'), false);
 });

@@ -13,8 +13,10 @@ import { makeId } from '../utils/gamification';
 import {
   buildReportFromText,
   coerceLanguage,
+  normalizePronunciationFields,
   normalizeTermKey,
   OcrLineInput,
+  shouldFallbackGeminiModel,
 } from '../utils/reportParser';
 
 export { buildReportFromText };
@@ -27,7 +29,11 @@ const OCR_LANGUAGE_CHAIN = ['eng+rus+kaz', 'eng+rus', 'eng'] as const;
 // vocab tables in reading order instead of letting Tesseract re-flow them.
 const OCR_PAGE_SEGMENTATION_MODE: PSM = PSM.SINGLE_BLOCK;
 
-const GEMINI_FREE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+export const GEMINI_VISION_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+] as const;
 const OPENROUTER_FREE_VISION_MODELS = [
   'openrouter/free',
   'google/gemma-3-27b-it:free',
@@ -36,25 +42,32 @@ const OPENROUTER_FREE_VISION_MODELS = [
 ] as const;
 
 const VISION_EXTRACTION_PROMPT = [
-  'You are an expert multilingual study-card extractor for a Quizlet/Duolingo-style flashcard app.',
-  'Carefully analyze the image (textbook page, notebook photo, printed table, or screenshot).',
-  'IMPORTANT LAYOUTS TO HANDLE:',
-  '1) 2-column or 2-part rows: "English term — Kazakh/Russian translation".',
-  '2) 3-column or 3-part rows in "eng - spell - kz" (English — Pronunciation/Spelling — Kazakh/Russian) style! Examples:',
-  '   - "resilience - [rɪˈzɪlɪəns] - төзімділік" or "achieve — эчив — қол жеткізу" or 3 separate columns.',
-  '   When a spelling/pronunciation/transcription column exists, put ONLY the English word/phrase in "term", put the spelling/transcription in "pronunciation", and put ONLY the Kazakh/Russian meaning in "translation". Do NOT mix pronunciation into "translation".',
-  '3) Multi-template pages, numbered lists, or handwritten notes.',
+  'You are an expert multilingual study-card analyzer for a Quizlet/Duolingo-style flashcard app.',
+  'Carefully read the image — including messy human handwriting, slanted notebook photos, textbook pages, printed tables, or screenshots.',
   'Transcribe Kazakh Cyrillic letters (ә, ө, ү, ұ, қ, ғ, ң, һ, і) and Russian Cyrillic accurately.',
-  'If any part of the photo is blurry, cut off at the edge, or missing a translation, never invent a translation — place it in "skipped" so the user sees what was forgotten or unclear.',
+  'LAYOUTS TO HANDLE:',
+  '1) 2-column or 2-part rows: "English term — Russian/Kazakh translation".',
+  '2) 3-column or 3-part rows: "English — Pronunciation/Spelling — Kazakh/Russian".',
+  '3) English-only vocabulary lists (handwritten or printed words without written translations).',
+  '4) Multi-template pages, numbered lists, or margin notes.',
+  'SMART AUTO-COMPLETION RULES:',
+  '- Case A (English + Russian or Kazakh translation already written): Keep the exact written translation in "translation". Keep any written Cyrillic pronunciation in "pronunciation"; if pronunciation is missing, generate BOTH a natural Cyrillic phonetic reading (e.g. "ризи́лиэнс") in "pronunciation" AND standard IPA (e.g. "/rɪˈzɪlɪəns/") in "pronunciationIpa". If you auto-added pronunciation, set "note" to "AI-completed: pronunciation".',
+  '- Case B (Only English term written, no translation on the page): Generate BOTH Russian and Kazakh translations separated by " / " (e.g. "устойчивость / төзімділік") in "translation", PLUS Cyrillic phonetic reading in "pronunciation" AND IPA in "pronunciationIpa". Set "note" to "AI-completed: RU + KZ + pronunciation".',
+  '- Case C (Truly unreadable, smudged, or cut-off fragment): Never guess unreadable handwriting — place it in "skipped" with reason "unclear" so the user can review it.',
+  'STRICT FIELD SEPARATION:',
+  '- "term": ONLY the English word or phrase.',
+  '- "pronunciation": ONLY Cyrillic phonetic transcription for Russian/Kazakh learners (e.g. "ризи́лиэнс"). NEVER put IPA here.',
+  '- "pronunciationIpa": ONLY standard IPA transcription (e.g. "/rɪˈzɪlɪəns/") for Smart Review reference.',
+  '- "translation": ONLY the Russian and/or Kazakh meaning. NEVER mix pronunciation into "translation".',
   'Return ONLY valid JSON matching this exact schema:',
   '{',
   '  "suggestedDeckTitle": "concise deck name from page topic",',
   '  "detectedLanguage": "Russian | Kazakh | English | Other",',
-  '  "overallSummary": "2-3 sentence report summarizing extracted cards, layout detected (e.g. 3-column eng-spell-kz), and anything skipped or unclear",',
+  '  "overallSummary": "2-3 sentence report summarizing extracted cards, handwriting/layout detected, AI-completed items, and anything skipped",',
   '  "warnings": ["short warning if edges cut off or handwriting blurry"],',
   '  "rawText": "plain transcription of visible text",',
   '  "cards": [',
-  '    { "term": "English word", "pronunciation": "optional [IPA] or spelling hint", "translation": "Kazakh/Russian translation", "confidence": "high | medium | low", "note": "optional short note" }',
+  '    { "term": "English word", "pronunciation": "Cyrillic phonetic e.g. ризи́лиэнс", "pronunciationIpa": "/rɪˈzɪlɪəns/", "translation": "Russian and/or Kazakh translation", "confidence": "high | medium | low", "note": "optional e.g. AI-completed: RU + KZ + pronunciation" }',
   '  ],',
   '  "skipped": [',
   '    { "rawText": "exact fragment not added", "reason": "missing_translation | unclear | non_vocab", "detail": "why skipped", "partialTerm": "optional guess", "partialTranslation": "optional guess" }',
@@ -121,10 +134,10 @@ function normalizeAiPayloadToReport(
     const item = entry as Record<string, unknown>;
     const term = typeof item.term === 'string' ? item.term.trim() : '';
     const translation = typeof item.translation === 'string' ? item.translation.trim() : '';
-    const pronunciation =
-      typeof item.pronunciation === 'string' && item.pronunciation.trim()
-        ? item.pronunciation.trim()
-        : undefined;
+    const { pronunciation, pronunciationIpa } = normalizePronunciationFields(
+      item.pronunciation,
+      item.pronunciationIpa
+    );
 
     if (!term || !translation) {
       if (term || translation) {
@@ -160,6 +173,7 @@ function normalizeAiPayloadToReport(
       id: makeId(),
       term,
       pronunciation,
+      pronunciationIpa,
       translation,
       selected: true,
       confidence: coerceConfidence(item.confidence),
@@ -227,7 +241,7 @@ export async function analyzePhotoWithGemini(params: {
 
   let lastError: Error | null = null;
 
-  for (const model of GEMINI_FREE_MODELS) {
+  for (const model of GEMINI_VISION_MODELS) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
       apiKey
     )}`;
@@ -267,8 +281,8 @@ export async function analyzePhotoWithGemini(params: {
         // ignore parse failure
       }
       lastError = new Error(errDetail);
-      // Try next free-tier Gemini model on rate-limit or unavailable model.
-      if (response.status === 429 || response.status === 404 || response.status === 503) {
+      // Fall back to the next Gemini model (e.g. Flash) if frontier model is unavailable or rate-limited.
+      if (shouldFallbackGeminiModel(response.status, errDetail)) {
         continue;
       }
       throw lastError;
@@ -290,7 +304,7 @@ export async function analyzePhotoWithGemini(params: {
     return normalizeAiPayloadToReport(parsed, params.existingCards, 'gemini', model);
   }
 
-  throw lastError ?? new Error('All free Gemini models failed to respond.');
+  throw lastError ?? new Error('All Gemini models failed to respond.');
 }
 
 export async function analyzePhotoWithOpenRouter(params: {
@@ -485,7 +499,8 @@ export async function testAiConnection(params: {
 
   try {
     if (params.provider === 'gemini') {
-      for (const model of GEMINI_FREE_MODELS) {
+      let lastDetail = '';
+      for (const model of GEMINI_VISION_MODELS) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
           apiKey
         )}`;
@@ -501,23 +516,26 @@ export async function testAiConnection(params: {
           return {
             ok: true,
             model,
-            message: `Verified! Connected to ${model} (free tier).`,
+            message: `Verified! Connected to ${model}.`,
           };
         }
-        if (res.status !== 429 && res.status !== 404) {
-          let detail = `HTTP ${res.status}`;
-          try {
-            const j = (await res.json()) as { error?: { message?: string } };
-            if (j?.error?.message) detail = j.error.message;
-          } catch {
-            // ignore
-          }
+        let detail = `HTTP ${res.status}`;
+        try {
+          const j = (await res.json()) as { error?: { message?: string } };
+          if (j?.error?.message) detail = j.error.message;
+        } catch {
+          // ignore
+        }
+        lastDetail = detail;
+        if (!shouldFallbackGeminiModel(res.status, detail)) {
           return { ok: false, message: `Gemini rejected key: ${detail}` };
         }
       }
       return {
         ok: false,
-        message: 'Gemini free quota temporarily busy (429). Try again in a minute.',
+        message: lastDetail
+          ? `Gemini models unavailable right now: ${lastDetail}`
+          : 'Gemini quota temporarily busy (429). Try again in a minute.',
       };
     }
 

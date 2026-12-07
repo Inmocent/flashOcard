@@ -51,6 +51,7 @@ export type ScanCandidate = {
   id: string;
   term: string;
   pronunciation?: string;
+  pronunciationIpa?: string;
   translation: string;
   selected: boolean;
   confidence: Confidence;

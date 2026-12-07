@@ -1,3 +1,17 @@
 name = "flashcard-ai-proxy"
 main = "cloudflare-worker.js"
 compatibility_date = "2026-01-01"
+
+[vars]
+# Auto-switch from paid Gemini key to free-tier key once estimated monthly spend hits $9.00
+# (keeps a $1.00 safety buffer under your $10/mo Google AI Pro credits).
+MONTHLY_BUDGET_USD = "9.0"
+# Enforce ALLOWED_EMAILS secret so only approved emails can use your API keys.
+REQUIRE_ALLOWLIST = "true"
+
+# Recommended: create a free Cloudflare KV namespace so monthly spend survives worker restarts:
+#   npx wrangler kv namespace create USAGE_KV
+# Then uncomment and paste the returned id below:
+# [[kv_namespaces]]
+# binding = "USAGE_KV"
+# id = "YOUR_KV_NAMESPACE_ID"

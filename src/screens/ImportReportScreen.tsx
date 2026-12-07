@@ -1117,38 +1117,60 @@ export function ImportReportScreen({
 
                 <View style={styles.grow}>
                   <View style={styles.candidateMetaRow}>
-                    <View
-                      style={[
-                        styles.confBadge,
-                        {
-                          backgroundColor:
-                            item.confidence === 'high'
-                              ? theme.successSoft
-                              : item.confidence === 'medium'
-                              ? theme.goldSoft
-                              : theme.warningSoft,
-                        },
-                      ]}
-                    >
-                      <Text
+                    <View style={styles.candidateBadges}>
+                      <View
                         style={[
-                          styles.confText,
+                          styles.confBadge,
                           {
-                            color:
+                            backgroundColor:
                               item.confidence === 'high'
-                                ? theme.success
+                                ? theme.successSoft
                                 : item.confidence === 'medium'
-                                ? theme.gold
-                                : theme.warning,
+                                ? theme.goldSoft
+                                : theme.warningSoft,
                           },
                         ]}
                       >
-                        {item.confidence === 'high'
-                          ? 'High'
-                          : item.confidence === 'medium'
-                          ? 'Check'
-                          : 'Review'}
-                      </Text>
+                        <Text
+                          style={[
+                            styles.confText,
+                            {
+                              color:
+                                item.confidence === 'high'
+                                  ? theme.success
+                                  : item.confidence === 'medium'
+                                  ? theme.gold
+                                  : theme.warning,
+                            },
+                          ]}
+                        >
+                          {item.confidence === 'high'
+                            ? 'High'
+                            : item.confidence === 'medium'
+                            ? 'Check'
+                            : 'Review'}
+                        </Text>
+                      </View>
+                      {item.note ? (
+                        <View
+                          style={[
+                            styles.noteBadge,
+                            { backgroundColor: theme.infoSoft },
+                          ]}
+                        >
+                          <Ionicons
+                            name="sparkles-outline"
+                            size={12}
+                            color={theme.info}
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.noteBadgeText, { color: theme.info }]}
+                          >
+                            {item.note}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
                     <Pressable
                       accessibilityRole="button"
@@ -1176,18 +1198,20 @@ export function ImportReportScreen({
                       },
                     ]}
                   />
-                  {item.pronunciation !== undefined && item.pronunciation !== '' && (
+                  {((item.pronunciation !== undefined && item.pronunciation !== '') ||
+                    (item.pronunciationIpa !== undefined &&
+                      item.pronunciationIpa !== '')) && (
                     <TextInput
-                      value={item.pronunciation}
+                      value={item.pronunciation ?? ''}
                       onChangeText={(val) =>
                         updateCandidate(item.id, 'pronunciation', val)
                       }
-                      placeholder="Pronunciation"
+                      placeholder="Pronunciation (Cyrillic)"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.rowInput,
                         {
-                          marginTop: 6,
+                          marginTop: spacing.xs,
                           backgroundColor: theme.background,
                           borderColor: theme.border,
                           color: theme.accentText,
@@ -1195,6 +1219,33 @@ export function ImportReportScreen({
                       ]}
                     />
                   )}
+                  {item.pronunciationIpa ? (
+                    <View
+                      style={[
+                        styles.ipaReviewRow,
+                        {
+                          backgroundColor: theme.surfaceMuted,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.ipaReviewLabel, { color: theme.textMuted }]}
+                      >
+                        IPA
+                      </Text>
+                      <Text
+                        style={[styles.ipaReviewValue, { color: theme.text }]}
+                      >
+                        {item.pronunciationIpa}
+                      </Text>
+                      <Text
+                        style={[styles.ipaReviewHint, { color: theme.textMuted }]}
+                      >
+                        Review only
+                      </Text>
+                    </View>
+                  ) : null}
                   <TextInput
                     value={item.translation}
                     onChangeText={(val) =>
@@ -1205,7 +1256,7 @@ export function ImportReportScreen({
                     style={[
                       styles.rowInput,
                       {
-                        marginTop: 6,
+                        marginTop: spacing.xs,
                         backgroundColor: theme.background,
                         borderColor: theme.border,
                         color: theme.text,
@@ -1658,10 +1709,41 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 6,
+    marginBottom: spacing.xs,
+    gap: spacing.xs,
   },
-  confBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radii.sm },
+  candidateBadges: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    flex: 1,
+  },
+  confBadge: { paddingHorizontal: spacing.xs, paddingVertical: 4, borderRadius: radii.sm },
   confText: { ...typography.caption },
+  noteBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
+    maxWidth: '100%',
+  },
+  noteBadgeText: { ...typography.caption, flexShrink: 1 },
+  ipaReviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+  },
+  ipaReviewLabel: { ...typography.caption },
+  ipaReviewValue: { ...typography.numeric, flex: 1 },
+  ipaReviewHint: { ...typography.caption },
   trashHit: {
     minWidth: 40,
     minHeight: 40,
