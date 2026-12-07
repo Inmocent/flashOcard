@@ -28,6 +28,7 @@ const EN = {
   dueNow: (n: number) => `${n} due`,
   caughtUp: 'Caught up',
   activity12w: 'Last 12 weeks',
+  activityWeeks: (w: number) => `Activity · ${w}w`,
   activityLess: 'less',
   activityMore: 'more',
 
@@ -155,6 +156,7 @@ const RU: Strings = {
   dueNow: (n: number) => `${n} к повт.`,
   caughtUp: 'Готово',
   activity12w: 'Активность · 12 нед.',
+  activityWeeks: (w: number) => `Активность · ${w} нед.`,
   activityLess: 'меньше',
   activityMore: 'больше',
 
