@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Image,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -31,7 +33,7 @@ import {
   formatStudyDuration,
 } from '../utils/gamification';
 import { hapticSelection } from '../utils/haptics';
-import { Strings } from '../utils/i18n';
+import { getLocale, Strings } from '../utils/i18n';
 import { useAppTheme } from '../utils/useAppTheme';
 
 type Props = {
@@ -63,6 +65,8 @@ export function SettingsScreen({
 }: Props) {
   const theme = useAppTheme(settings.themePreference);
   const insets = useSafeAreaInsets();
+  const locale = getLocale(settings.appLanguage);
+  const scrollRef = useRef<ScrollView>(null);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
@@ -73,13 +77,21 @@ export function SettingsScreen({
   const avatarLetter = (stats.displayName.trim()[0] || 'E').toUpperCase();
 
   return (
-    <ScrollView
-      contentContainerStyle={[
-        styles.scroll,
-        { paddingBottom: 88 + bottomInsetPad },
-      ]}
-      keyboardShouldPersistTaps="handled"
+    <KeyboardAvoidingView
+      style={styles.grow}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'android' ? 40 : 0}
     >
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingBottom: 112 + bottomInsetPad },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
+      >
       {/* MONKEYTYPE + NOTION PROFILE CARD */}
       <View
         style={[
@@ -152,7 +164,7 @@ export function SettingsScreen({
               </Text>
               <Text style={[styles.joinedMeta, { color: theme.textMuted }]}>
                 {authUser?.email ? `${authUser.email} · ` : ''}
-                {deckCount} decks · {cards.length} cards
+                {strings.profileDeckSummary(deckCount, cards.length)}
               </Text>
             </View>
 
@@ -201,27 +213,57 @@ export function SettingsScreen({
             ]}
           >
             <View style={styles.monkeyStatCol}>
-              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.monkeyLabel, { color: theme.textMuted }]}
+              >
                 {strings.profileCardsStudied}
               </Text>
-              <Text style={[styles.monkeyValue, { color: theme.text }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.monkeyValue, { color: theme.text }]}
+              >
                 {stats.totalCardsStudied ?? 0}
               </Text>
             </View>
             <View style={styles.monkeyStatCol}>
-              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.monkeyLabel, { color: theme.textMuted }]}
+              >
                 {strings.profileSessionsCompleted}
               </Text>
-              <Text style={[styles.monkeyValue, { color: theme.text }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.monkeyValue, { color: theme.text }]}
+              >
                 {stats.totalSessionsCompleted ?? 0}
               </Text>
             </View>
             <View style={styles.monkeyStatCol}>
-              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.monkeyLabel, { color: theme.textMuted }]}
+              >
                 {strings.profileStudyTime}
               </Text>
-              <Text style={[styles.monkeyValue, { color: theme.accentText }]}>
-                {formatStudyDuration(stats.totalStudySeconds ?? 0)}
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.7}
+                style={[styles.monkeyValue, { color: theme.accentText }]}
+              >
+                {formatStudyDuration(stats.totalStudySeconds ?? 0, locale)}
               </Text>
             </View>
           </View>
@@ -236,10 +278,20 @@ export function SettingsScreen({
             { backgroundColor: theme.surface, borderColor: theme.border },
           ]}
         >
-          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestLabel, { color: theme.textMuted }]}
+          >
             {strings.profileBestMatch}
           </Text>
-          <Text style={[styles.bestVal, { color: theme.accentText }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestVal, { color: theme.accentText }]}
+          >
             {stats.bestMatchCombo ? `${stats.bestMatchCombo}x` : '—'}
           </Text>
         </View>
@@ -249,10 +301,20 @@ export function SettingsScreen({
             { backgroundColor: theme.surface, borderColor: theme.border },
           ]}
         >
-          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestLabel, { color: theme.textMuted }]}
+          >
             {strings.profileBestQuiz}
           </Text>
-          <Text style={[styles.bestVal, { color: theme.success }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestVal, { color: theme.success }]}
+          >
             {stats.bestQuizAccuracy ? `${stats.bestQuizAccuracy}%` : '—'}
           </Text>
         </View>
@@ -262,10 +324,20 @@ export function SettingsScreen({
             { backgroundColor: theme.surface, borderColor: theme.border },
           ]}
         >
-          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
-            mastered
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestLabel, { color: theme.textMuted }]}
+          >
+            {strings.profileMastered}
           </Text>
-          <Text style={[styles.bestVal, { color: theme.text }]}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            style={[styles.bestVal, { color: theme.text }]}
+          >
             {masteredCount}
           </Text>
         </View>
@@ -318,7 +390,10 @@ export function SettingsScreen({
                   {row.mode.toUpperCase()} · {row.deckTitle}
                 </Text>
                 <Text style={[styles.historyMeta, { color: theme.textMuted }]}>
-                  {row.cardsCount} cards · {row.durationSec}s
+                  {strings.profileSessionMeta(
+                    row.cardsCount,
+                    formatStudyDuration(row.durationSec, locale)
+                  )}
                 </Text>
               </View>
               <Text style={[styles.historyScore, { color: theme.accentText }]}>
@@ -342,6 +417,11 @@ export function SettingsScreen({
         <TextInput
           value={stats.displayName}
           onChangeText={(val) => onUpdateStats({ displayName: val })}
+          onFocus={() => {
+            setTimeout(() => {
+              scrollRef.current?.scrollTo({ y: 420, animated: true });
+            }, 180);
+          }}
           placeholder="Name"
           placeholderTextColor={theme.textMuted}
           style={[
@@ -396,6 +476,9 @@ export function SettingsScreen({
                   color={active ? theme.onAccent : theme.textMuted}
                 />
                 <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
                   style={[
                     styles.optionChipText,
                     { color: active ? theme.onAccent : theme.text },
@@ -598,7 +681,8 @@ export function SettingsScreen({
           </View>
         </View>
       </Modal>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -751,12 +835,13 @@ const styles = StyleSheet.create({
     minHeight: 48,
     borderRadius: radii.md,
     borderWidth: 1,
+    paddingHorizontal: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 4,
   },
-  optionChipText: { ...typography.label },
+  optionChipText: { ...typography.label, flexShrink: 1 },
   divider: { height: 1, marginVertical: spacing.sm },
   settingRow: {
     minHeight: 48,

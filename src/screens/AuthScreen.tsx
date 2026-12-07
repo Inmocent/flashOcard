@@ -79,11 +79,13 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
     >
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
         >
           <View style={styles.header}>
             <View style={[styles.logoBox, { backgroundColor: theme.accent }]}>

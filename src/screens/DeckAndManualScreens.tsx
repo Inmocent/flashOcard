@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -354,7 +354,10 @@ export function DeckScreen({
         animationType="slide"
         onRequestClose={() => setEditingCard(null)}
       >
-        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}
+        >
           <View
             style={[
               styles.modalSheet,
@@ -364,82 +367,84 @@ export function DeckScreen({
               },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              Edit card
-            </Text>
-            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-              TERM
-            </Text>
-            <TextInput
-              value={editTerm}
-              onChangeText={setEditTerm}
-              placeholder="Term"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.manualInput,
-                {
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                  color: theme.text,
-                },
-              ]}
-            />
-            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-              PRONUNCIATION
-            </Text>
-            <TextInput
-              value={editPronunciation}
-              onChangeText={setEditPronunciation}
-              placeholder="[IPA]"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.manualInput,
-                {
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                  color: theme.text,
-                },
-              ]}
-            />
-            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-              TRANSLATION
-            </Text>
-            <TextInput
-              value={editTranslation}
-              onChangeText={setEditTranslation}
-              placeholder="Translation"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.manualInput,
-                {
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                  color: theme.text,
-                },
-              ]}
-            />
-            <View style={styles.modalActions}>
-              <Pressable
-                accessibilityRole="button"
-                style={[styles.modalCancel, { backgroundColor: theme.surfaceMuted }]}
-                onPress={() => setEditingCard(null)}
-              >
-                <Text style={[styles.modalCancelText, { color: theme.text }]}>
-                  {strings.cancel}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={[styles.modalSave, { backgroundColor: theme.accent }]}
-                onPress={saveEdit}
-              >
-                <Text style={[styles.modalSaveText, { color: theme.onAccent }]}>
-                  Save
-                </Text>
-              </Pressable>
-            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>
+                Edit card
+              </Text>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                TERM
+              </Text>
+              <TextInput
+                value={editTerm}
+                onChangeText={setEditTerm}
+                placeholder="Term"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.manualInput,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
+                ]}
+              />
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                PRONUNCIATION
+              </Text>
+              <TextInput
+                value={editPronunciation}
+                onChangeText={setEditPronunciation}
+                placeholder="[IPA]"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.manualInput,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
+                ]}
+              />
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                TRANSLATION
+              </Text>
+              <TextInput
+                value={editTranslation}
+                onChangeText={setEditTranslation}
+                placeholder="Translation"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.manualInput,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
+                ]}
+              />
+              <View style={styles.modalActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.modalCancel, { backgroundColor: theme.surfaceMuted }]}
+                  onPress={() => setEditingCard(null)}
+                >
+                  <Text style={[styles.modalCancelText, { color: theme.text }]}>
+                    {strings.cancel}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.modalSave, { backgroundColor: theme.accent }]}
+                  onPress={saveEdit}
+                >
+                  <Text style={[styles.modalSaveText, { color: theme.onAccent }]}>
+                    Save
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -483,6 +488,7 @@ export function ManualCardScreen({
 }) {
   const theme = useAppTheme(themePreference);
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollView>(null);
 
   return (
     <View
@@ -497,11 +503,14 @@ export function ManualCardScreen({
     >
       <KeyboardAvoidingView
         style={styles.grow}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
         >
           <Pressable
             accessibilityRole="button"
@@ -546,6 +555,11 @@ export function ManualCardScreen({
             <TextInput
               value={pronunciation}
               onChangeText={onPronunciation}
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollRef.current?.scrollTo({ y: 120, animated: true });
+                }, 150);
+              }}
               placeholder="[rɪˈzɪlɪəns]"
               placeholderTextColor={theme.textMuted}
               style={[
@@ -564,6 +578,11 @@ export function ManualCardScreen({
               multiline
               value={translation}
               onChangeText={onTranslation}
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollRef.current?.scrollToEnd({ animated: true });
+                }, 150);
+              }}
               placeholder="Төзімділік"
               placeholderTextColor={theme.textMuted}
               style={[

@@ -718,15 +718,25 @@ export function incrementDailyActivity(
   };
 }
 
-export function formatStudyDuration(totalSeconds: number): string {
+export function formatStudyDuration(
+  totalSeconds: number,
+  locale: 'en' | 'ru' = 'en'
+): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const hrs = Math.floor(safe / 3600);
   const mins = Math.floor((safe % 3600) / 60);
   const secs = safe % 60;
-  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(
-    2,
-    '0'
-  )}:${String(secs).padStart(2, '0')}`;
+  const hUnit = locale === 'ru' ? 'ч' : 'h';
+  const mUnit = locale === 'ru' ? 'м' : 'm';
+  const sUnit = locale === 'ru' ? 'с' : 's';
+
+  if (hrs > 0) {
+    return `${hrs}${hUnit} ${String(mins).padStart(2, '0')}${mUnit}`;
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins}${mUnit} ${secs}${sUnit}` : `${mins}${mUnit}`;
+  }
+  return `${secs}${sUnit}`;
 }
 
 export function recordSessionActivity(

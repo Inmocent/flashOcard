@@ -51,7 +51,7 @@ export function QuestsAndLeagueScreen({
                 {stats.gems}
               </Text>
               <Text style={[styles.economyLabel, { color: theme.textMuted }]}>
-                Gems
+                {strings.questsGems}
               </Text>
             </View>
           </View>
@@ -144,9 +144,10 @@ export function QuestsAndLeagueScreen({
             {ready && (
               <Pressable
                 accessibilityRole="button"
-                style={[styles.claimBtn, { backgroundColor: theme.success }]}
+                style={[styles.claimBtn, { backgroundColor: theme.accent }]}
                 onPress={() => onClaimQuest(quest.id)}
               >
+                <Ionicons name="gift-outline" size={18} color={theme.onAccent} />
                 <Text style={[styles.claimBtnText, { color: theme.onAccent }]}>
                   {strings.questsClaim}
                 </Text>
@@ -295,8 +296,10 @@ const styles = StyleSheet.create({
   claimBtn: {
     minHeight: 48,
     borderRadius: radii.md,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: spacing.xs,
     marginTop: spacing.xs,
   },
   claimBtnText: { ...typography.label },

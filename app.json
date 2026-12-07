@@ -4,15 +4,20 @@
     "slug": "flashcard",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "splash": {
-      "backgroundColor": "#323437"
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#242329"
     },
     "android": {
       "package": "com.inmocent.flashcard",
       "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#323437"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#242329"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -37,6 +42,12 @@
           "photosPermission": "Allow FLashCard to pick photos of notes and profile images from your gallery."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "e49ff169-c463-4340-85df-74432b70e5a0"
+      }
+    },
+    "owner": "imnocent"
   }
 }

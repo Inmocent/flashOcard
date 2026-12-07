@@ -5,6 +5,8 @@ dist/
 web-build/
 .web-export/
 .test-dist/
+/android/
+*.apk
 .claude/
 .env
 .env*.local

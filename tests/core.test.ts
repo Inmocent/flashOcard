@@ -498,7 +498,9 @@ test('SM-2 scheduleCard grades, heatmap matrix, and session history work', () =>
   assert.equal(stats.totalCardsStudied, 10);
   assert.equal(stats.totalSessionsCompleted, 1);
   assert.equal(stats.bestQuizAccuracy, 90);
-  assert.equal(formatStudyDuration(3665), '01:01:05');
+  assert.equal(formatStudyDuration(3665), '1h 01m');
+  assert.equal(formatStudyDuration(79, 'ru'), '1м 19с');
+  assert.equal(formatStudyDuration(45), '45s');
 
   const cols = buildHeatmapMatrix(stats.activityByDate, 12, now, stats.joinedAt);
   assert.equal(cols.length, 12);

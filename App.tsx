@@ -46,8 +46,6 @@ import {
   defaultStats,
   loadAppState,
   saveAppState,
-  starterCards,
-  starterDecks,
 } from './src/storage';
 import {
   deckColors,
@@ -81,6 +79,7 @@ import {
   calculateLevel,
   claimQuestReward,
   evaluateUnlockedBadges,
+  getDateKey,
   incrementDailyActivity,
   isCardDue,
   makeId,
@@ -122,12 +121,12 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
   const [tab, setTab] = useState<Tab>('home');
   const [screen, setScreen] = useState<Screen>('home');
 
-  const [decks, setDecks] = useState<Deck[]>(starterDecks);
-  const [cards, setCards] = useState<Card[]>(starterCards);
+  const [decks, setDecks] = useState<Deck[]>([]);
+  const [cards, setCards] = useState<Card[]>([]);
   const [stats, setStats] = useState<ProfileStats>(defaultStats);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
 
-  const [selectedDeckId, setSelectedDeckId] = useState<string>('medical');
+  const [selectedDeckId, setSelectedDeckId] = useState<string>('');
   const [importInitialMode, setImportInitialMode] = useState<'new' | 'existing'>('new');
   const [deckSearch, setDeckSearch] = useState('');
 
@@ -163,7 +162,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
     setCards(loaded.cards);
     setStats(loaded.stats);
     setSettings(loaded.settings);
-    setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
+    setSelectedDeckId(loaded.decks[0]?.id ?? '');
   }, []);
 
   useEffect(() => {
@@ -644,7 +643,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
       email: user.email,
     });
     setSettings(loaded.settings);
-    setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
+    setSelectedDeckId(loaded.decks[0]?.id ?? '');
     setScreen('home');
     setTab('home');
   }, []);
@@ -834,7 +833,12 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
             <Text style={[styles.kicker, { color: theme.textMuted }]}>
               LVL {levelInfo.level} · {stats.xp} XP
             </Text>
-            <Text style={[styles.heading, { color: theme.text }]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+              style={[styles.heading, { color: theme.text }]}
+            >
               {tab === 'home'
                 ? strings.homeTitle
                 : tab === 'study'
@@ -902,230 +906,276 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           <ScrollView
             contentContainerStyle={[
               styles.scroll,
+              decks.length === 0 && styles.emptyScrollCenter,
               { paddingBottom: 88 + navBottomPad },
             ]}
             keyboardShouldPersistTaps="handled"
           >
-            {/* MONKEYTYPE ACTIVITY HEATMAP + DAILY REVIEW FOCUS */}
-            <View
-              style={[
-                styles.focusCard,
-                { backgroundColor: theme.surface, borderColor: theme.border },
-              ]}
-            >
-              <View style={styles.focusHeaderRow}>
-                <View style={styles.grow}>
-                  <Text style={[styles.focusTitle, { color: theme.text }]}>
-                    {strings.cardsDue(dueCards.length)}
-                  </Text>
-                  <Text style={[styles.focusSub, { color: theme.textMuted }]}>
-                    {strings.dailyGoalLine(stats.dailyXp, stats.dailyGoal)}
-                  </Text>
-                </View>
-                <Text style={[styles.focusPct, { color: theme.accentText }]}>
-                  {dailyGoalPct}%
-                </Text>
-              </View>
-
-              <View
-                style={[styles.dailyBarTrack, { backgroundColor: theme.surfaceMuted }]}
-              >
-                <View
-                  style={[
-                    styles.dailyBarFill,
-                    { width: `${dailyGoalPct}%`, backgroundColor: theme.accent },
-                  ]}
-                />
-              </View>
-
-              <View style={styles.heatmapWrap}>
-                <ActivityHeatmap
-                  activityByDate={stats.activityByDate ?? {}}
-                  theme={theme}
-                  strings={strings}
-                  weeks={12}
-                  compact
-                  joinedAt={stats.joinedAt}
-                />
-              </View>
-
+            {decks.length === 0 ? (
               <Pressable
                 accessibilityRole="button"
-                style={[styles.primaryCta, { backgroundColor: theme.accent }]}
-                onPress={startReviewAllDue}
-              >
-                <Text style={[styles.primaryCtaText, { color: theme.onAccent }]}>
-                  {strings.reviewDueBtn(dueCards.length)}
-                </Text>
-                <Ionicons name="arrow-forward" size={20} color={theme.onAccent} />
-              </Pressable>
-            </View>
-
-            {/* QUICK ACTIONS: SCAN NOTES + SMART ALL-DECKS QUIZ */}
-            <View style={styles.quickGrid}>
-              <Pressable
-                accessibilityRole="button"
+                accessibilityLabel={strings.emptyDecksTitle}
                 style={[
-                  styles.quickCard,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}
-                onPress={() => beginImport('new')}
-              >
-                <View
-                  style={[
-                    styles.quickIconBox,
-                    { backgroundColor: theme.accentSoft },
-                  ]}
-                >
-                  <Ionicons
-                    name="scan-outline"
-                    size={22}
-                    color={theme.accentText}
-                  />
-                </View>
-                <Text style={[styles.quickTitle, { color: theme.text }]}>
-                  {strings.scanNotesTitle}
-                </Text>
-                <Text style={[styles.quickSub, { color: theme.textMuted }]}>
-                  {strings.scanNotesSub}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                style={[
-                  styles.quickCard,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}
-                onPress={startAllDecksWeakQuiz}
-              >
-                <View
-                  style={[
-                    styles.quickIconBox,
-                    { backgroundColor: theme.secondarySoft },
-                  ]}
-                >
-                  <Ionicons
-                    name="checkbox-outline"
-                    size={22}
-                    color={theme.secondary}
-                  />
-                </View>
-                <Text style={[styles.quickTitle, { color: theme.text }]}>
-                  {strings.allDecksQuizTitle}
-                </Text>
-                <Text style={[styles.quickSub, { color: theme.textMuted }]}>
-                  {strings.allDecksQuizSub(weakCardsCount)}
-                </Text>
-              </Pressable>
-            </View>
-
-            {/* DECKS HEADER WITH TONAL NEW DECK BUTTON */}
-            <View style={styles.sectionHead}>
-              <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                {strings.decksSection(decks.length)}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                style={[
-                  styles.newDeckPillBtn,
+                  styles.emptyCreateCard,
                   {
-                    backgroundColor: theme.accentSoft,
-                    borderColor: theme.accent,
+                    backgroundColor: theme.surface,
+                    borderColor: theme.border,
                   },
                 ]}
-                onPress={() => setShowDeckForm(true)}
+                onPress={() => {
+                  hapticSelection();
+                  setShowDeckForm(true);
+                }}
               >
-                <Ionicons name="add" size={18} color={theme.accentText} />
-                <Text style={[styles.newDeckPillText, { color: theme.accentText }]}>
-                  {strings.newDeckBtn}
+                <View style={styles.emptyIconWrap}>
+                  <Ionicons
+                    name="albums-outline"
+                    size={54}
+                    color={theme.text}
+                  />
+                  <View
+                    style={[
+                      styles.emptyPlusBadge,
+                      {
+                        backgroundColor: theme.accent,
+                        borderColor: theme.surface,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="add" size={18} color={theme.onAccent} />
+                  </View>
+                </View>
+                <Text style={[styles.emptyCreateTitle, { color: theme.text }]}>
+                  {strings.emptyDecksTitle}
+                </Text>
+                <Text style={[styles.emptyCreateSub, { color: theme.textMuted }]}>
+                  {strings.emptyDecksSub}
                 </Text>
               </Pressable>
-            </View>
-
-            {decks.length > 3 && (
-              <View
-                style={[
-                  styles.searchBox,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}
-              >
-                <Ionicons
-                  name="search-outline"
-                  size={18}
-                  color={theme.textMuted}
-                />
-                <TextInput
-                  value={deckSearch}
-                  onChangeText={setDeckSearch}
-                  placeholder={strings.searchDecks}
-                  placeholderTextColor={theme.textMuted}
-                  style={[styles.searchInput, { color: theme.text }]}
-                />
-              </View>
-            )}
-
-            {filteredDecks.map((deck) => {
-              const deckCards = cards.filter((c) => c.deckId === deck.id);
-              const deckDue = deckCards.filter((c) => isCardDue(c)).length;
-              const mastery = deckCards.length
-                ? Math.round(
-                    deckCards.reduce((s, c) => s + (c.mastery ?? 0), 0) /
-                      deckCards.length
-                  )
-                : 0;
-
-              return (
-                <Pressable
-                  key={deck.id}
-                  accessibilityRole="button"
-                  onPress={() => openDeck(deck.id)}
+            ) : (
+              <>
+                {/* MONKEYTYPE ACTIVITY HEATMAP + DAILY REVIEW FOCUS */}
+                <View
                   style={[
-                    styles.deckCard,
+                    styles.focusCard,
                     { backgroundColor: theme.surface, borderColor: theme.border },
                   ]}
                 >
-                  <View
-                    style={[styles.deckBadge, { backgroundColor: deck.color }]}
-                  >
-                    <Ionicons
-                      name="albums-outline"
-                      size={20}
-                      color="#FFFFFF"
-                    />
-                  </View>
-                  <View style={styles.grow}>
-                    <Text style={[styles.deckName, { color: theme.text }]}>
-                      {deck.title}
-                    </Text>
-                    <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
-                      {deck.language} · {strings.cardsCount(deckCards.length)} ·{' '}
-                      {strings.masteredPct(mastery)}
-                    </Text>
-                    <View style={styles.deckStatusRow}>
-                      <Ionicons
-                        name={deckDue ? 'time-outline' : 'checkmark-circle-outline'}
-                        size={14}
-                        color={deckDue ? theme.warning : theme.success}
-                      />
-                      <Text
-                        style={[
-                          styles.deckStatusText,
-                          { color: deckDue ? theme.warning : theme.success },
-                        ]}
-                      >
-                        {deckDue ? strings.dueNow(deckDue) : strings.caughtUp}
+                  <View style={styles.focusHeaderRow}>
+                    <View style={styles.grow}>
+                      <Text style={[styles.focusTitle, { color: theme.text }]}>
+                        {strings.cardsDue(dueCards.length)}
+                      </Text>
+                      <Text style={[styles.focusSub, { color: theme.textMuted }]}>
+                        {strings.dailyGoalLine(stats.dailyXp, stats.dailyGoal)}
                       </Text>
                     </View>
+                    <Text style={[styles.focusPct, { color: theme.accentText }]}>
+                      {dailyGoalPct}%
+                    </Text>
                   </View>
-                  <Ionicons
-                    name="chevron-forward"
-                    size={20}
-                    color={theme.textMuted}
-                  />
-                </Pressable>
-              );
-            })}
+
+                  <View
+                    style={[styles.dailyBarTrack, { backgroundColor: theme.surfaceMuted }]}
+                  >
+                    <View
+                      style={[
+                        styles.dailyBarFill,
+                        { width: `${dailyGoalPct}%`, backgroundColor: theme.accent },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.heatmapWrap}>
+                    <ActivityHeatmap
+                      activityByDate={stats.activityByDate ?? {}}
+                      theme={theme}
+                      strings={strings}
+                      weeks={12}
+                      compact
+                      joinedAt={stats.joinedAt}
+                    />
+                  </View>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[styles.primaryCta, { backgroundColor: theme.accent }]}
+                    onPress={startReviewAllDue}
+                  >
+                    <Text style={[styles.primaryCtaText, { color: theme.onAccent }]}>
+                      {strings.reviewDueBtn(dueCards.length)}
+                    </Text>
+                    <Ionicons name="arrow-forward" size={20} color={theme.onAccent} />
+                  </Pressable>
+                </View>
+
+                {/* QUICK ACTIONS: SCAN NOTES + SMART ALL-DECKS QUIZ */}
+                <View style={styles.quickGrid}>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.quickCard,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                    onPress={() => beginImport('new')}
+                  >
+                    <View
+                      style={[
+                        styles.quickIconBox,
+                        { backgroundColor: theme.accentSoft },
+                      ]}
+                    >
+                      <Ionicons
+                        name="scan-outline"
+                        size={22}
+                        color={theme.accentText}
+                      />
+                    </View>
+                    <Text style={[styles.quickTitle, { color: theme.text }]}>
+                      {strings.scanNotesTitle}
+                    </Text>
+                    <Text style={[styles.quickSub, { color: theme.textMuted }]}>
+                      {strings.scanNotesSub}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.quickCard,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                    onPress={startAllDecksWeakQuiz}
+                  >
+                    <View
+                      style={[
+                        styles.quickIconBox,
+                        { backgroundColor: theme.secondarySoft },
+                      ]}
+                    >
+                      <Ionicons
+                        name="checkbox-outline"
+                        size={22}
+                        color={theme.secondary}
+                      />
+                    </View>
+                    <Text style={[styles.quickTitle, { color: theme.text }]}>
+                      {strings.allDecksQuizTitle}
+                    </Text>
+                    <Text style={[styles.quickSub, { color: theme.textMuted }]}>
+                      {strings.allDecksQuizSub(weakCardsCount)}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {/* DECKS HEADER WITH TONAL NEW DECK BUTTON */}
+                <View style={styles.sectionHead}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                    {strings.decksSection(decks.length)}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.newDeckPillBtn,
+                      {
+                        backgroundColor: theme.accentSoft,
+                        borderColor: theme.accent,
+                      },
+                    ]}
+                    onPress={() => setShowDeckForm(true)}
+                  >
+                    <Ionicons name="add" size={18} color={theme.accentText} />
+                    <Text style={[styles.newDeckPillText, { color: theme.accentText }]}>
+                      {strings.newDeckBtn}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {decks.length > 3 && (
+                  <View
+                    style={[
+                      styles.searchBox,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
+                    <Ionicons
+                      name="search-outline"
+                      size={18}
+                      color={theme.textMuted}
+                    />
+                    <TextInput
+                      value={deckSearch}
+                      onChangeText={setDeckSearch}
+                      placeholder={strings.searchDecks}
+                      placeholderTextColor={theme.textMuted}
+                      style={[styles.searchInput, { color: theme.text }]}
+                    />
+                  </View>
+                )}
+
+                {filteredDecks.map((deck) => {
+                  const deckCards = cards.filter((c) => c.deckId === deck.id);
+                  const deckDue = deckCards.filter((c) => isCardDue(c)).length;
+                  const mastery = deckCards.length
+                    ? Math.round(
+                        deckCards.reduce((s, c) => s + (c.mastery ?? 0), 0) /
+                          deckCards.length
+                      )
+                    : 0;
+
+                  return (
+                    <Pressable
+                      key={deck.id}
+                      accessibilityRole="button"
+                      onPress={() => openDeck(deck.id)}
+                      style={[
+                        styles.deckCard,
+                        { backgroundColor: theme.surface, borderColor: theme.border },
+                      ]}
+                    >
+                      <View
+                        style={[styles.deckBadge, { backgroundColor: deck.color }]}
+                      >
+                        <Ionicons
+                          name="albums-outline"
+                          size={20}
+                          color="#FFFFFF"
+                        />
+                      </View>
+                      <View style={styles.grow}>
+                        <Text style={[styles.deckName, { color: theme.text }]}>
+                          {deck.title}
+                        </Text>
+                        <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                          {deck.language} · {strings.cardsCount(deckCards.length)} ·{' '}
+                          {strings.masteredPct(mastery)}
+                        </Text>
+                        <View style={styles.deckStatusRow}>
+                          <Ionicons
+                            name={deckDue ? 'time-outline' : 'checkmark-circle-outline'}
+                            size={14}
+                            color={deckDue ? theme.warning : theme.success}
+                          />
+                          <Text
+                            style={[
+                              styles.deckStatusText,
+                              { color: deckDue ? theme.warning : theme.success },
+                            ]}
+                          >
+                            {deckDue ? strings.dueNow(deckDue) : strings.caughtUp}
+                          </Text>
+                        </View>
+                      </View>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={20}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  );
+                })}
+              </>
+            )}
           </ScrollView>
         )}
 
@@ -1133,17 +1183,49 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           <ScrollView
             contentContainerStyle={[
               styles.scroll,
+              decks.length === 0 && styles.emptyScrollCenter,
               { paddingBottom: 88 + navBottomPad },
             ]}
           >
-            <Pressable
-              accessibilityRole="button"
-              style={[
-                styles.allDecksBanner,
-                { backgroundColor: theme.surface, borderColor: theme.accent },
-              ]}
-              onPress={startAllDecksWeakQuiz}
-            >
+            {decks.length === 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.emptyCreateCard,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  hapticSelection();
+                  setShowDeckForm(true);
+                }}
+              >
+                <View style={styles.emptyIconWrap}>
+                  <Ionicons
+                    name="game-controller-outline"
+                    size={50}
+                    color={theme.text}
+                  />
+                </View>
+                <Text style={[styles.emptyCreateTitle, { color: theme.text }]}>
+                  {strings.emptyPlayTitle}
+                </Text>
+                <Text style={[styles.emptyCreateSub, { color: theme.accentText }]}>
+                  {strings.emptyPlayAction}
+                </Text>
+              </Pressable>
+            ) : (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.allDecksBanner,
+                    { backgroundColor: theme.surface, borderColor: theme.accent },
+                  ]}
+                  onPress={startAllDecksWeakQuiz}
+                >
               <View
                 style={[styles.quickIconBox, { backgroundColor: theme.accentSoft }]}
               >
@@ -1256,6 +1338,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
                 </View>
               );
             })}
+              </>
+            )}
           </ScrollView>
         )}
 
@@ -1287,17 +1371,22 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
             onReset={() =>
               Alert.alert(
                 strings.settingsReset,
-                'Restore starter decks and clear stats?',
+                'Clear all decks, cards, and progress?',
                 [
                   { text: strings.cancel, style: 'cancel' },
                   {
                     text: 'Reset',
                     style: 'destructive',
                     onPress: () => {
-                      setDecks(starterDecks);
-                      setCards(starterCards);
-                      setStats(defaultStats);
-                      setSelectedDeckId(starterDecks[0].id);
+                      setDecks([]);
+                      setCards([]);
+                      setStats({
+                        ...defaultStats,
+                        displayName: authUser.name,
+                        email: authUser.email,
+                        joinedAt: getDateKey(),
+                      });
+                      setSelectedDeckId('');
                     },
                   },
                 ]
@@ -1310,7 +1399,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
       {/* CREATE NEW DECK SHEET */}
       {showDeckForm && (
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.overlay, { backgroundColor: theme.overlay }]}
         >
           <View
@@ -1322,6 +1411,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
               },
             ]}
           >
+            <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
             <Text style={[styles.sheetTitle, { color: theme.text }]}>
               {strings.newDeckSheetTitle}
             </Text>
@@ -1397,6 +1487,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
                 </Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       )}
@@ -1507,6 +1598,47 @@ const styles = StyleSheet.create({
   avatarImg: { width: '100%', height: '100%' },
   avatarText: { ...typography.heading },
   scroll: { padding: spacing.sm },
+  emptyScrollCenter: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  emptyCreateCard: {
+    minHeight: 280,
+    borderRadius: radii.xl,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    padding: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 420,
+  },
+  emptyIconWrap: {
+    position: 'relative',
+    width: 72,
+    height: 72,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.sm,
+  },
+  emptyPlusBadge: {
+    position: 'absolute',
+    right: 2,
+    bottom: 2,
+    width: 26,
+    height: 26,
+    borderRadius: radii.full,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyCreateTitle: { ...typography.heading, textAlign: 'center' },
+  emptyCreateSub: {
+    ...typography.caption,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
   focusCard: {
     borderRadius: radii.xl,
     padding: spacing.sm,

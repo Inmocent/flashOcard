@@ -218,21 +218,29 @@ function accountKey(user?: AuthUser | null): string {
 
 export async function loadAppState(user?: AuthUser | null): Promise<SavedAppState> {
   const key = accountKey(user);
+  const nowKey = getDateKey();
   const fallbackName = user?.name || defaultStats.displayName;
   const fallbackEmail = user?.email;
+  const cleanStats: ProfileStats = {
+    ...defaultStats,
+    joinedAt: nowKey,
+    weekKey: getWeekKey(),
+    questsDate: nowKey,
+    dailyQuests: createDailyQuests(nowKey),
+    displayName: fallbackName,
+    email: fallbackEmail,
+  };
 
   try {
-    const raw =
-      (await AsyncStorage.getItem(key)) ??
-      (user ? await AsyncStorage.getItem(STORAGE_KEY_V4) : null);
+    const raw = await AsyncStorage.getItem(key);
 
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedAppState>;
       return {
-        decks: Array.isArray(parsed.decks) && parsed.decks.length ? parsed.decks : starterDecks,
-        cards: Array.isArray(parsed.cards) ? normalizeCards(parsed.cards) : starterCards,
+        decks: Array.isArray(parsed.decks) ? parsed.decks : [],
+        cards: Array.isArray(parsed.cards) ? normalizeCards(parsed.cards) : [],
         stats: syncDailyStats({
-          ...defaultStats,
+          ...cleanStats,
           ...(parsed.stats ?? {}),
           displayName: user?.name || parsed.stats?.displayName || fallbackName,
           email: fallbackEmail || parsed.stats?.email,
@@ -260,24 +268,26 @@ export async function loadAppState(user?: AuthUser | null): Promise<SavedAppStat
       };
     }
 
-    const v3 = await AsyncStorage.getItem(LEGACY_STORAGE_KEY_V3);
-    if (v3) {
-      const legacy = JSON.parse(v3) as { decks?: Deck[]; cards?: Array<Partial<Card>> };
-      return {
-        decks: Array.isArray(legacy.decks) && legacy.decks.length ? legacy.decks : starterDecks,
-        cards: Array.isArray(legacy.cards) ? normalizeCards(legacy.cards) : starterCards,
-        stats: { ...defaultStats, displayName: fallbackName, email: fallbackEmail },
-        settings: defaultSettings,
-      };
+    if (!user) {
+      const v3 = await AsyncStorage.getItem(LEGACY_STORAGE_KEY_V3);
+      if (v3) {
+        const legacy = JSON.parse(v3) as { decks?: Deck[]; cards?: Array<Partial<Card>> };
+        return {
+          decks: Array.isArray(legacy.decks) ? legacy.decks : [],
+          cards: Array.isArray(legacy.cards) ? normalizeCards(legacy.cards) : [],
+          stats: cleanStats,
+          settings: defaultSettings,
+        };
+      }
     }
   } catch {
-    // Fall back to starter data if storage is unavailable.
+    // Fall back to empty state if storage is unavailable.
   }
 
   return {
-    decks: starterDecks,
-    cards: starterCards,
-    stats: { ...defaultStats, displayName: fallbackName, email: fallbackEmail },
+    decks: [],
+    cards: [],
+    stats: cleanStats,
     settings: defaultSettings,
   };
 }

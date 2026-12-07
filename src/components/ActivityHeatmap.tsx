@@ -80,7 +80,10 @@ export function ActivityHeatmap({
   return (
     <View>
       <View style={styles.headerRow}>
-        <Text style={[styles.caption, { color: theme.textMuted }]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.caption, styles.headerLeft, { color: theme.textMuted }]}
+        >
           {strings.activityWeeks(columns.length)} · {totalCount}
         </Text>
         <View style={styles.legendRow}>
@@ -196,20 +199,25 @@ export function ActivityHeatmap({
 const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.xs,
     marginBottom: spacing.xs,
+  },
+  headerLeft: {
+    flexShrink: 1,
   },
   caption: { ...typography.caption },
   legendRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3,
   },
   legendCell: {
-    width: 10,
-    height: 10,
-    borderRadius: 3,
+    width: 9,
+    height: 9,
+    borderRadius: 2,
   },
   gridWrap: {
     flexDirection: 'row',
