@@ -10,6 +10,8 @@ export type Screen =
   | 'quiz';
 
 export type AiProvider = 'proxy' | 'gemini' | 'openrouter';
+export type ThemePreference = 'auto' | 'dark' | 'light';
+export type AppLocale = 'en' | 'ru';
 
 export type AuthUser = {
   id: string;
@@ -37,6 +39,7 @@ export type Card = {
   translation: string;
   dueAt: number;
   interval: number;
+  ease?: number;
   streak: number;
   mastery: number;
   lapses?: number;
@@ -96,6 +99,18 @@ export type DailyQuest = {
   claimed: boolean;
 };
 
+export type SessionRecord = {
+  id: string;
+  mode: 'match' | 'flashcards' | 'quiz';
+  deckTitle: string;
+  score: number;
+  accuracy: number;
+  cardsCount: number;
+  durationSec: number;
+  xpEarned: number;
+  dateIso: string;
+};
+
 export type GroupPeer = {
   id: string;
   name: string;
@@ -108,6 +123,10 @@ export type GroupPeer = {
 export type ProfileStats = {
   displayName: string;
   email?: string;
+  joinedAt?: string;
+  coverPresetId?: string;
+  coverImageUrl?: string | null;
+  avatarImageUrl?: string | null;
   xp: number;
   weeklyXp: number;
   weekKey: string | null;
@@ -118,8 +137,15 @@ export type ProfileStats = {
   gems: number;
   streakFreezes: number;
   bestMatchCombo: number;
+  bestQuizAccuracy: number;
   totalMatchesCompleted: number;
+  totalSessionsStarted: number;
+  totalSessionsCompleted: number;
+  totalCardsStudied: number;
+  totalStudySeconds: number;
   totalScansCompleted: number;
+  activityByDate: Record<string, number>;
+  recentSessions: SessionRecord[];
   unlockedBadges: string[];
   dailyQuests: DailyQuest[];
   questsDate: string | null;
@@ -129,6 +155,7 @@ export type ProfileStats = {
 
 export type AppSettings = {
   appLanguage: 'English' | 'Русский';
+  themePreference: ThemePreference;
   reviewBeforeSave: boolean;
   aiProvider: AiProvider;
   aiProxyUrl: string;

@@ -1,9 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Linking,
+  Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,17 +10,38 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { testAiConnection } from '../services/scanner';
-import { colors } from '../theme';
-import { AppSettings, AuthUser, ProfileStats } from '../types';
-import { calculateLevel } from '../utils/gamification';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityHeatmap } from '../components/ActivityHeatmap';
+import { NotionCoverPickerModal } from '../components/NotionCoverPickerModal';
+import {
+  COVER_PRESETS,
+  radii,
+  spacing,
+  typography,
+} from '../theme';
+import {
+  AppSettings,
+  AuthUser,
+  Card,
+  ProfileStats,
+  ThemePreference,
+} from '../types';
+import {
+  calculateLevel,
+  formatStudyDuration,
+} from '../utils/gamification';
+import { hapticSelection } from '../utils/haptics';
+import { Strings } from '../utils/i18n';
+import { useAppTheme } from '../utils/useAppTheme';
 
 type Props = {
-  cardCount: number;
+  cards: Card[];
   deckCount: number;
   authUser: AuthUser | null;
   stats: ProfileStats;
   settings: AppSettings;
+  strings: Strings;
+  bottomInsetPad: number;
   onUpdateStats: (patch: Partial<ProfileStats>) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onSignOut: () => void;
@@ -29,458 +49,756 @@ type Props = {
 };
 
 export function SettingsScreen({
-  cardCount,
+  cards,
   deckCount,
   authUser,
   stats,
   settings,
+  strings,
+  bottomInsetPad,
   onUpdateStats,
   onUpdateSettings,
   onSignOut,
   onReset,
 }: Props) {
-  const [showKey, setShowKey] = useState(false);
-  const [pinDraft, setPinDraft] = useState(stats.invitePin ?? '');
-  const [editingPin, setEditingPin] = useState(false);
-  const [testingAi, setTestingAi] = useState(false);
-  const [aiStatus, setAiStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const theme = useAppTheme(settings.themePreference);
+  const insets = useSafeAreaInsets();
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   const levelInfo = calculateLevel(stats.xp);
-  const activeKey =
-    settings.aiProvider === 'gemini'
-      ? settings.geminiApiKey
-      : settings.openRouterApiKey;
-
-  async function runVerifyAi() {
-    setTestingAi(true);
-    setAiStatus(null);
-    const res = await testAiConnection({
-      provider: settings.aiProvider,
-      apiKey: activeKey,
-      proxyUrl: settings.aiProxyUrl,
-    });
-    setAiStatus({ ok: res.ok, message: res.message });
-    setTestingAi(false);
-  }
-
-  function savePin() {
-    const clean = pinDraft.replace(/[^0-9]/g, '');
-    if (clean.length > 0 && clean.length < 4) {
-      Alert.alert('PIN too short', 'Enter a 4–6 digit PIN, or leave empty to disable.');
-      return;
-    }
-    onUpdateStats({ invitePin: clean || null });
-    setEditingPin(false);
-    Alert.alert(
-      clean ? 'Access PIN saved' : 'Access PIN removed',
-      clean ? 'The app will ask for this PIN on launch.' : 'PIN lock is now turned off.'
-    );
-  }
+  const masteredCount = cards.filter((c) => (c.mastery ?? 0) >= 80).length;
+  const preset =
+    COVER_PRESETS.find((p) => p.id === stats.coverPresetId) ?? COVER_PRESETS[0];
+  const avatarLetter = (stats.displayName.trim()[0] || 'E').toUpperCase();
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll}>
-      <View style={styles.hero}>
-        <View style={styles.levelBadge}>
-          <Text style={styles.levelText}>LVL {levelInfo.level}</Text>
-        </View>
-        <Text style={styles.heroTitle}>{stats.displayName || 'Study Group'}</Text>
-        {authUser?.email ? (
-          <Text style={styles.heroEmail}>{authUser.email}</Text>
-        ) : null}
-        <Text style={styles.heroSub}>
-          {stats.xp} Total XP · {stats.dailyStreak} day streak · {deckCount} decks · {cardCount} cards
-        </Text>
-        <Pressable style={styles.signOutBtn} onPress={onSignOut}>
-          <Ionicons name="log-out-outline" size={16} color={colors.purple} />
-          <Text style={styles.signOutText}>Switch Account / Sign Out</Text>
+    <ScrollView
+      contentContainerStyle={[
+        styles.scroll,
+        { paddingBottom: 88 + bottomInsetPad },
+      ]}
+      keyboardShouldPersistTaps="handled"
+    >
+      {/* MONKEYTYPE + NOTION PROFILE CARD */}
+      <View
+        style={[
+          styles.profileCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        {/* Notion-style Cover Banner */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Customize cover and avatar"
+          style={[styles.coverBanner, { backgroundColor: preset.bg }]}
+          onPress={() => {
+            hapticSelection();
+            setCoverPickerOpen(true);
+          }}
+        >
+          {stats.coverImageUrl ? (
+            <Image
+              source={{ uri: stats.coverImageUrl }}
+              style={styles.coverImage}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.coverAccentStripe}>
+              <View
+                style={[styles.coverGlowDot, { backgroundColor: preset.accent }]}
+              />
+            </View>
+          )}
+          <View style={styles.coverEditPill}>
+            <Ionicons name="image-outline" size={14} color="#F2F1EC" />
+            <Text style={styles.coverEditText}>{strings.settingsCustomizeCover}</Text>
+          </View>
         </Pressable>
+
+        {/* Identity & 3 Monkeytype Monospace Stat Columns */}
+        <View style={styles.profileBody}>
+          <View style={styles.identityRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Change profile photo"
+              style={[
+                styles.avatarCircle,
+                {
+                  backgroundColor: theme.accentSoft,
+                  borderColor: theme.surface,
+                },
+              ]}
+              onPress={() => {
+                hapticSelection();
+                setCoverPickerOpen(true);
+              }}
+            >
+              {stats.avatarImageUrl ? (
+                <Image
+                  source={{ uri: stats.avatarImageUrl }}
+                  style={styles.avatarImg}
+                />
+              ) : (
+                <Text style={[styles.avatarLetter, { color: theme.accentText }]}>
+                  {avatarLetter}
+                </Text>
+              )}
+            </Pressable>
+
+            <View style={styles.identityText}>
+              <Text style={[styles.displayName, { color: theme.text }]}>
+                {stats.displayName || 'Learner'}
+              </Text>
+              <Text style={[styles.joinedMeta, { color: theme.textMuted }]}>
+                {authUser?.email ? `${authUser.email} · ` : ''}
+                {deckCount} decks · {cards.length} cards
+              </Text>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="About app"
+              style={[styles.infoIconBtn, { backgroundColor: theme.surfaceMuted }]}
+              onPress={() => setAboutOpen(true)}
+            >
+              <Ionicons
+                name="information-circle-outline"
+                size={20}
+                color={theme.textMuted}
+              />
+            </Pressable>
+          </View>
+
+          {/* Level Bar (Monkeytype style) */}
+          <View style={styles.levelRow}>
+            <Text style={[styles.levelNum, { color: theme.text }]}>
+              LVL {levelInfo.level}
+            </Text>
+            <View
+              style={[styles.levelTrack, { backgroundColor: theme.surfaceMuted }]}
+            >
+              <View
+                style={[
+                  styles.levelFill,
+                  {
+                    width: `${levelInfo.progressPct}%`,
+                    backgroundColor: theme.accent,
+                  },
+                ]}
+              />
+            </View>
+            <Text style={[styles.levelXp, { color: theme.textMuted }]}>
+              {levelInfo.inLevelXp}/{levelInfo.levelSpan}
+            </Text>
+          </View>
+
+          {/* Monkeytype 3-Column Monospace Summary */}
+          <View
+            style={[
+              styles.monkeyStatsRow,
+              { borderTopColor: theme.border },
+            ]}
+          >
+            <View style={styles.monkeyStatCol}>
+              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+                {strings.profileCardsStudied}
+              </Text>
+              <Text style={[styles.monkeyValue, { color: theme.text }]}>
+                {stats.totalCardsStudied ?? 0}
+              </Text>
+            </View>
+            <View style={styles.monkeyStatCol}>
+              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+                {strings.profileSessionsCompleted}
+              </Text>
+              <Text style={[styles.monkeyValue, { color: theme.text }]}>
+                {stats.totalSessionsCompleted ?? 0}
+              </Text>
+            </View>
+            <View style={styles.monkeyStatCol}>
+              <Text style={[styles.monkeyLabel, { color: theme.textMuted }]}>
+                {strings.profileStudyTime}
+              </Text>
+              <Text style={[styles.monkeyValue, { color: theme.accentText }]}>
+                {formatStudyDuration(stats.totalStudySeconds ?? 0)}
+              </Text>
+            </View>
+          </View>
+        </View>
       </View>
 
-      {/* PROFILE & GAMIFICATION */}
-      <Text style={styles.sectionLabel}>PROFILE & DAILY GOAL</Text>
-      <View style={styles.card}>
-        <Text style={styles.fieldLabel}>Your Display Name</Text>
+      {/* MONKEYTYPE PERSONAL BESTS STRIP */}
+      <View style={styles.bestsRow}>
+        <View
+          style={[
+            styles.bestTile,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
+            {strings.profileBestMatch}
+          </Text>
+          <Text style={[styles.bestVal, { color: theme.accentText }]}>
+            {stats.bestMatchCombo ? `${stats.bestMatchCombo}x` : '—'}
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.bestTile,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
+            {strings.profileBestQuiz}
+          </Text>
+          <Text style={[styles.bestVal, { color: theme.success }]}>
+            {stats.bestQuizAccuracy ? `${stats.bestQuizAccuracy}%` : '—'}
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.bestTile,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[styles.bestLabel, { color: theme.textMuted }]}>
+            mastered
+          </Text>
+          <Text style={[styles.bestVal, { color: theme.text }]}>
+            {masteredCount}
+          </Text>
+        </View>
+      </View>
+
+      {/* FULL 12-WEEK ACTIVITY HEATMAP */}
+      <View
+        style={[
+          styles.sectionCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        <ActivityHeatmap
+          activityByDate={stats.activityByDate ?? {}}
+          theme={theme}
+          strings={strings}
+          weeks={12}
+          joinedAt={stats.joinedAt}
+        />
+      </View>
+
+      {/* RECENT SESSIONS TABLE (MONKEYTYPE STYLE) */}
+      <View
+        style={[
+          styles.sectionCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[styles.cardHeaderTitle, { color: theme.text }]}>
+          {strings.profileRecentHistory}
+        </Text>
+        {(stats.recentSessions ?? []).length === 0 ? (
+          <Text style={[styles.emptyHistory, { color: theme.textMuted }]}>
+            {strings.profileNoSessions}
+          </Text>
+        ) : (
+          (stats.recentSessions ?? []).slice(0, 6).map((row) => (
+            <View
+              key={row.id}
+              style={[
+                styles.historyRow,
+                { backgroundColor: theme.surfaceMuted },
+              ]}
+            >
+              <View style={styles.grow}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.historyDeck, { color: theme.text }]}
+                >
+                  {row.mode.toUpperCase()} · {row.deckTitle}
+                </Text>
+                <Text style={[styles.historyMeta, { color: theme.textMuted }]}>
+                  {row.cardsCount} cards · {row.durationSec}s
+                </Text>
+              </View>
+              <Text style={[styles.historyScore, { color: theme.accentText }]}>
+                {row.accuracy}% · +{row.xpEarned} XP
+              </Text>
+            </View>
+          ))
+        )}
+      </View>
+
+      {/* PERSONAL SETTINGS */}
+      <View
+        style={[
+          styles.sectionCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+          {strings.settingsEditName}
+        </Text>
         <TextInput
           value={stats.displayName}
           onChangeText={(val) => onUpdateStats({ displayName: val })}
-          placeholder="Your name"
-          placeholderTextColor={colors.muted}
-          style={styles.input}
+          placeholder="Name"
+          placeholderTextColor={theme.textMuted}
+          style={[
+            styles.input,
+            {
+              backgroundColor: theme.background,
+              borderColor: theme.border,
+              color: theme.text,
+            },
+          ]}
         />
 
-        <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Daily XP Goal</Text>
-        <View style={styles.goalRow}>
-          {[30, 50, 100].map((goal) => (
-            <Pressable
-              key={goal}
-              style={[
-                styles.goalChip,
-                stats.dailyGoal === goal && styles.goalChipActive,
-              ]}
-              onPress={() => onUpdateStats({ dailyGoal: goal })}
-            >
-              <Text
-                style={[
-                  styles.goalChipText,
-                  stats.dailyGoal === goal && styles.goalChipTextActive,
-                ]}
-              >
-                {goal} XP
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      </View>
-
-      {/* AI PHOTO SCANNER */}
-      <Text style={styles.sectionLabel}>FREE AI PHOTO SCANNER</Text>
-      <View style={styles.card}>
-        <View style={styles.goalRow}>
-          <Pressable
-            style={[
-              styles.goalChip,
-              settings.aiProvider === 'proxy' && styles.goalChipActive,
-            ]}
-            onPress={() => {
-              onUpdateSettings({ aiProvider: 'proxy' });
-              setAiStatus(null);
-            }}
-          >
-            <Text
-              style={[
-                styles.goalChipText,
-                settings.aiProvider === 'proxy' && styles.goalChipTextActive,
-              ]}
-            >
-              Owner Proxy
-            </Text>
-          </Pressable>
-          <Pressable
-            style={[
-              styles.goalChip,
-              settings.aiProvider === 'gemini' && styles.goalChipActive,
-            ]}
-            onPress={() => {
-              onUpdateSettings({ aiProvider: 'gemini' });
-              setAiStatus(null);
-            }}
-          >
-            <Text
-              style={[
-                styles.goalChipText,
-                settings.aiProvider === 'gemini' && styles.goalChipTextActive,
-              ]}
-            >
-              Gemini
-            </Text>
-          </Pressable>
-          <Pressable
-            style={[
-              styles.goalChip,
-              settings.aiProvider === 'openrouter' && styles.goalChipActive,
-            ]}
-            onPress={() => {
-              onUpdateSettings({ aiProvider: 'openrouter' });
-              setAiStatus(null);
-            }}
-          >
-            <Text
-              style={[
-                styles.goalChipText,
-                settings.aiProvider === 'openrouter' && styles.goalChipTextActive,
-              ]}
-            >
-              OpenRouter
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={[styles.rowBetween, { marginTop: 14 }]}>
-          <Text style={styles.fieldLabel}>
-            {settings.aiProvider === 'proxy'
-              ? 'Managed Proxy URL'
-              : settings.aiProvider === 'gemini'
-              ? 'Gemini API Key'
-              : 'OpenRouter API Key'}
-          </Text>
-          {settings.aiProvider !== 'proxy' && (
-            <Pressable onPress={() => setShowKey((s) => !s)}>
-              <Text style={styles.linkText}>{showKey ? 'Hide' : 'Show'}</Text>
-            </Pressable>
-          )}
-        </View>
-        <TextInput
-          value={
-            settings.aiProvider === 'proxy' ? settings.aiProxyUrl : activeKey
-          }
-          onChangeText={(val) => {
-            if (settings.aiProvider === 'proxy') {
-              onUpdateSettings({ aiProxyUrl: val.trim() });
-            } else if (settings.aiProvider === 'gemini') {
-              onUpdateSettings({ geminiApiKey: val.trim() });
-            } else {
-              onUpdateSettings({ openRouterApiKey: val.trim() });
-            }
-            setAiStatus(null);
-          }}
-          secureTextEntry={settings.aiProvider !== 'proxy' && !showKey}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder={
-            settings.aiProvider === 'proxy'
-              ? 'https://your-worker.workers.dev'
-              : settings.aiProvider === 'gemini'
-              ? 'AIza... (or EXPO_PUBLIC_GEMINI_API_KEY)'
-              : 'sk-or-... (or EXPO_PUBLIC_OPENROUTER_API_KEY)'
-          }
-          placeholderTextColor={colors.muted}
-          style={styles.input}
-        />
-
-        <View style={[styles.goalRow, { marginTop: 10 }]}>
-          {settings.aiProvider !== 'proxy' && (
-            <Pressable
-              style={styles.smallBtn}
-              onPress={() =>
-                Linking.openURL(
-                  settings.aiProvider === 'gemini'
-                    ? 'https://aistudio.google.com/apikey'
-                    : 'https://openrouter.ai/keys'
-                )
-              }
-            >
-              <Text style={styles.smallBtnText}>Get free key ↗</Text>
-            </Pressable>
-          )}
-          <Pressable
-            style={[styles.smallBtn, { flex: 1, alignItems: 'center' }]}
-            disabled={testingAi}
-            onPress={runVerifyAi}
-          >
-            {testingAi ? (
-              <ActivityIndicator size="small" color={colors.purple} />
-            ) : (
-              <Text style={styles.smallBtnText}>Verify AI Connection</Text>
-            )}
-          </Pressable>
-        </View>
-
-        {aiStatus && (
-          <Text
-            style={[
-              styles.helper,
-              {
-                color: aiStatus.ok ? colors.green : colors.red,
-                fontWeight: '700',
-              },
-            ]}
-          >
-            {aiStatus.message}
-          </Text>
-        )}
-
-        <Text style={styles.helper}>
-          Supports 2-column & 3-column (eng - spell - kz) sheets. Uses free-tier Gemini (`gemini-2.5-flash` → `2.0-flash`) or free OpenRouter vision models, with offline OCR fallback on web.
-        </Text>
-      </View>
-
-      {/* PRIVATE GROUP ACCESS */}
-      <Text style={styles.sectionLabel}>PRIVATE GROUP ACCESS</Text>
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.settingTitle}>Group Access PIN</Text>
-            <Text style={styles.settingSub}>
-              {stats.invitePin ? 'Enabled (asks on launch)' : 'Off (open directly)'}
-            </Text>
-          </View>
-          <Pressable
-            style={styles.smallBtn}
-            onPress={() => {
-              setPinDraft(stats.invitePin ?? '');
-              setEditingPin((e) => !e);
-            }}
-          >
-            <Text style={styles.smallBtnText}>
-              {editingPin ? 'Cancel' : stats.invitePin ? 'Change PIN' : 'Set PIN'}
-            </Text>
-          </Pressable>
-        </View>
-
-        {editingPin && (
-          <View style={{ marginTop: 12 }}>
-            <TextInput
-              value={pinDraft}
-              onChangeText={(v) => setPinDraft(v.replace(/[^0-9]/g, '').slice(0, 6))}
-              keyboardType="number-pad"
-              secureTextEntry
-              placeholder="4-6 digits (empty = disable)"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-            />
-            <Pressable style={styles.savePinBtn} onPress={savePin}>
-              <Text style={styles.savePinText}>Save PIN Setting</Text>
-            </Pressable>
-          </View>
-        )}
-      </View>
-
-      {/* PREFERENCES & RESET */}
-      <Text style={styles.sectionLabel}>STUDY PREFERENCES</Text>
-      <View style={styles.card}>
-        <Pressable
-          style={styles.settingRow}
-          onPress={() =>
-            onUpdateSettings({
-              soundEnabled: !settings.soundEnabled,
-            })
-          }
+        {/* THEME SWITCHER: AUTO / DARK / LIGHT */}
+        <Text
+          style={[
+            styles.fieldLabel,
+            { color: theme.textMuted, marginTop: spacing.sm },
+          ]}
         >
-          <View>
-            <Text style={styles.settingTitle}>Game Sound Effects</Text>
-            <Text style={styles.settingSub}>
-              {settings.soundEnabled ? 'On (combo chimes & victory)' : 'Muted'}
-            </Text>
-          </View>
+          {strings.settingsTheme}
+        </Text>
+        <View style={styles.chipRow}>
+          {(
+            [
+              { key: 'auto', label: strings.themeAuto, icon: 'contrast-outline' },
+              { key: 'dark', label: strings.themeDark, icon: 'moon-outline' },
+              { key: 'light', label: strings.themeLight, icon: 'sunny-outline' },
+            ] as const
+          ).map((item) => {
+            const active = settings.themePreference === item.key;
+            return (
+              <Pressable
+                key={item.key}
+                accessibilityRole="button"
+                style={[
+                  styles.optionChip,
+                  {
+                    backgroundColor: active ? theme.accent : theme.surfaceMuted,
+                    borderColor: active ? theme.accent : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  hapticSelection();
+                  onUpdateSettings({
+                    themePreference: item.key as ThemePreference,
+                  });
+                }}
+              >
+                <Ionicons
+                  name={item.icon}
+                  size={16}
+                  color={active ? theme.onAccent : theme.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.optionChipText,
+                    { color: active ? theme.onAccent : theme.text },
+                  ]}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* LANGUAGE SWITCHER: ENGLISH / РУССКИЙ */}
+        <Text
+          style={[
+            styles.fieldLabel,
+            { color: theme.textMuted, marginTop: spacing.sm },
+          ]}
+        >
+          {strings.settingsLanguage}
+        </Text>
+        <View style={styles.chipRow}>
+          {(['English', 'Русский'] as const).map((lang) => {
+            const active = settings.appLanguage === lang;
+            return (
+              <Pressable
+                key={lang}
+                accessibilityRole="button"
+                style={[
+                  styles.optionChip,
+                  {
+                    backgroundColor: active ? theme.accent : theme.surfaceMuted,
+                    borderColor: active ? theme.accent : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  hapticSelection();
+                  onUpdateSettings({ appLanguage: lang });
+                }}
+              >
+                <Text
+                  style={[
+                    styles.optionChipText,
+                    { color: active ? theme.onAccent : theme.text },
+                  ]}
+                >
+                  {lang}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* DAILY XP GOAL */}
+        <Text
+          style={[
+            styles.fieldLabel,
+            { color: theme.textMuted, marginTop: spacing.sm },
+          ]}
+        >
+          {strings.settingsDailyGoal}
+        </Text>
+        <View style={styles.chipRow}>
+          {[30, 50, 100].map((goal) => {
+            const active = stats.dailyGoal === goal;
+            return (
+              <Pressable
+                key={goal}
+                accessibilityRole="button"
+                style={[
+                  styles.optionChip,
+                  {
+                    backgroundColor: active ? theme.accent : theme.surfaceMuted,
+                    borderColor: active ? theme.accent : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  hapticSelection();
+                  onUpdateStats({ dailyGoal: goal });
+                }}
+              >
+                <Text
+                  style={[
+                    styles.optionChipText,
+                    { color: active ? theme.onAccent : theme.text },
+                  ]}
+                >
+                  {goal} XP
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+        <Pressable
+          accessibilityRole="button"
+          style={styles.settingRow}
+          onPress={() => {
+            hapticSelection();
+            onUpdateSettings({ soundEnabled: !settings.soundEnabled });
+          }}
+        >
+          <Text style={[styles.settingRowTitle, { color: theme.text }]}>
+            {strings.settingsSound}
+          </Text>
           <Ionicons
             name={settings.soundEnabled ? 'volume-high-outline' : 'volume-mute-outline'}
             size={20}
-            color={colors.purple}
+            color={theme.accentText}
           />
         </Pressable>
 
-        <View style={styles.divider} />
+        <Pressable
+          accessibilityRole="button"
+          style={styles.settingRow}
+          onPress={() => setAboutOpen(true)}
+        >
+          <Text style={[styles.settingRowTitle, { color: theme.text }]}>
+            {strings.settingsAbout}
+          </Text>
+          <Ionicons
+            name="information-circle-outline"
+            size={20}
+            color={theme.textMuted}
+          />
+        </Pressable>
 
         <Pressable
+          accessibilityRole="button"
           style={styles.settingRow}
-          onPress={() =>
-            onUpdateSettings({
-              appLanguage: settings.appLanguage === 'English' ? 'Русский' : 'English',
-            })
-          }
+          onPress={onSignOut}
         >
-          <View>
-            <Text style={styles.settingTitle}>Interface Language</Text>
-            <Text style={styles.settingSub}>{settings.appLanguage}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+          <Text style={[styles.settingRowTitle, { color: theme.text }]}>
+            {strings.settingsSignOut}
+          </Text>
+          <Ionicons name="log-out-outline" size={20} color={theme.textMuted} />
         </Pressable>
 
-        <View style={styles.divider} />
-
-        <Pressable style={styles.settingRow} onPress={onReset}>
-          <View>
-            <Text style={[styles.settingTitle, { color: colors.red }]}>
-              Reset Local Data
-            </Text>
-            <Text style={styles.settingSub}>
-              Restore starter decks and clear XP/history
-            </Text>
-          </View>
-          <Ionicons name="trash-outline" size={18} color={colors.red} />
+        <Pressable
+          accessibilityRole="button"
+          style={styles.settingRow}
+          onPress={onReset}
+        >
+          <Text style={[styles.settingRowTitle, { color: theme.danger }]}>
+            {strings.settingsReset}
+          </Text>
+          <Ionicons name="trash-outline" size={20} color={theme.danger} />
         </Pressable>
       </View>
+
+      <NotionCoverPickerModal
+        visible={coverPickerOpen}
+        strings={strings}
+        currentCoverPresetId={stats.coverPresetId}
+        currentCoverUrl={stats.coverImageUrl}
+        currentAvatarUrl={stats.avatarImageUrl}
+        onClose={() => setCoverPickerOpen(false)}
+        onApply={(patch) => onUpdateStats(patch)}
+      />
+
+      <Modal
+        visible={aboutOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAboutOpen(false)}
+      >
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+          <View
+            style={[
+              styles.aboutCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                marginBottom: insets.bottom,
+              },
+            ]}
+          >
+            <View
+              style={[styles.aboutIcon, { backgroundColor: theme.accentSoft }]}
+            >
+              <Ionicons name="sparkles-outline" size={26} color={theme.accentText} />
+            </View>
+            <Text style={[styles.aboutTitle, { color: theme.text }]}>
+              {strings.aboutScanTitle}
+            </Text>
+            <Text style={[styles.aboutBody, { color: theme.textMuted }]}>
+              {strings.aboutScanBody}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.aboutCloseBtn, { backgroundColor: theme.accent }]}
+              onPress={() => setAboutOpen(false)}
+            >
+              <Text style={[styles.aboutCloseText, { color: theme.onAccent }]}>
+                OK
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 20, paddingBottom: 105 },
-  hero: {
-    backgroundColor: colors.white,
-    borderRadius: 20,
-    padding: 20,
+  scroll: { padding: spacing.sm },
+  grow: { flex: 1 },
+  profileCard: {
+    borderRadius: radii.xl,
     borderWidth: 1,
-    borderColor: colors.line,
-    alignItems: 'center',
-    marginBottom: 18,
+    overflow: 'hidden',
+    marginBottom: spacing.xs,
   },
-  levelBadge: {
-    backgroundColor: colors.pale,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 14,
-    marginBottom: 10,
+  coverBanner: {
+    height: 96,
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+    padding: spacing.xs,
+    position: 'relative',
   },
-  levelText: { color: colors.purple, fontWeight: '800', fontSize: 12, letterSpacing: 1 },
-  heroTitle: { color: colors.ink, fontSize: 21, fontWeight: '800' },
-  heroEmail: { color: colors.purple, fontSize: 12, fontWeight: '700', marginTop: 2 },
-  heroSub: { color: colors.muted, fontSize: 12, marginTop: 4, textAlign: 'center' },
-  signOutBtn: {
+  coverImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  coverAccentStripe: {
+    position: 'absolute',
+    top: 16,
+    left: 16,
+  },
+  coverGlowDot: {
+    width: 24,
+    height: 24,
+    borderRadius: radii.full,
+    opacity: 0.85,
+  },
+  coverEditPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.pale,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-    marginTop: 12,
-  },
-  signOutText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
-  sectionLabel: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.3,
-    marginBottom: 8,
-    marginTop: 6,
-  },
-  card: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.line,
-    marginBottom: 14,
-  },
-  fieldLabel: { color: colors.ink, fontSize: 13, fontWeight: '700', marginBottom: 8 },
-  input: {
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 14,
-    color: colors.ink,
-  },
-  goalRow: { flexDirection: 'row', gap: 8 },
-  goalChip: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-    alignItems: 'center',
-  },
-  goalChipActive: { backgroundColor: colors.purple, borderColor: colors.purple },
-  goalChipText: { color: colors.ink, fontWeight: '800', fontSize: 13 },
-  goalChipTextActive: { color: colors.white },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  linkText: { color: colors.purple, fontWeight: '800', fontSize: 13 },
-  helper: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 8 },
-  settingTitle: { color: colors.ink, fontWeight: '700', fontSize: 14 },
-  settingSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  smallBtn: {
-    backgroundColor: colors.pale,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  smallBtnText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
-  savePinBtn: {
-    backgroundColor: colors.purple,
-    borderRadius: 11,
-    padding: 12,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  savePinText: { color: colors.white, fontWeight: '800', fontSize: 13 },
-  settingRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    paddingHorizontal: 10,
     paddingVertical: 6,
+    borderRadius: radii.full,
   },
-  divider: { height: 1, backgroundColor: colors.line, marginVertical: 12 },
+  coverEditText: {
+    ...typography.caption,
+    color: '#F2F1EC',
+  },
+  profileBody: { padding: spacing.sm },
+  identityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: -32,
+  },
+  avatarCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: radii.full,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImg: { width: '100%', height: '100%' },
+  avatarLetter: { ...typography.title },
+  identityText: { flex: 1, paddingTop: 24 },
+  displayName: { ...typography.heading },
+  joinedMeta: { ...typography.caption, marginTop: 2 },
+  infoIconBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 16,
+  },
+  levelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  levelNum: { ...typography.numeric },
+  levelTrack: {
+    flex: 1,
+    height: 6,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+  },
+  levelFill: { height: '100%', borderRadius: radii.full },
+  levelXp: { ...typography.numeric },
+  monkeyStatsRow: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    gap: spacing.xs,
+  },
+  monkeyStatCol: { flex: 1 },
+  monkeyLabel: { ...typography.caption },
+  monkeyValue: { ...typography.numericLarge, marginTop: 2 },
+  bestsRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  bestTile: {
+    flex: 1,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
+  },
+  bestLabel: { ...typography.caption },
+  bestVal: { ...typography.numericLarge, marginTop: 2 },
+  sectionCard: {
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  cardHeaderTitle: { ...typography.label, marginBottom: spacing.xs },
+  emptyHistory: { ...typography.caption },
+  historyRow: {
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.xs,
+    gap: spacing.xs,
+  },
+  historyDeck: { ...typography.label },
+  historyMeta: { ...typography.caption },
+  historyScore: { ...typography.numeric },
+  fieldLabel: { ...typography.caption, marginBottom: spacing.xs },
+  input: {
+    ...typography.body,
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+  },
+  chipRow: { flexDirection: 'row', gap: spacing.xs },
+  optionChip: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  optionChipText: { ...typography.label },
+  divider: { height: 1, marginVertical: spacing.sm },
+  settingRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  settingRowTitle: { ...typography.bodyStrong },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: spacing.md,
+  },
+  aboutCard: {
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    padding: spacing.md,
+    maxWidth: 400,
+    width: '100%',
+    alignSelf: 'center',
+    alignItems: 'center',
+  },
+  aboutIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.sm,
+  },
+  aboutTitle: { ...typography.heading, marginBottom: spacing.xs },
+  aboutBody: {
+    ...typography.body,
+    textAlign: 'center',
+    marginBottom: spacing.md,
+  },
+  aboutCloseBtn: {
+    width: '100%',
+    minHeight: 48,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aboutCloseText: { ...typography.bodyStrong },
 });

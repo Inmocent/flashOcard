@@ -1,26 +1,33 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Animated,
-  Pressable,
-  SafeAreaView,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { colors } from '../theme';
-import { Card, Deck } from '../types';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { radii, spacing, typography } from '../theme';
+import { Card, Deck, ThemePreference } from '../types';
 import {
   calculateMatchFinishBonus,
   calculateMatchPairPoints,
   getComboMultiplier,
 } from '../utils/gamification';
 import {
+  hapticSelection,
+  hapticSuccess,
+  hapticWarning,
+} from '../utils/haptics';
+import { Strings } from '../utils/i18n';
+import {
   playMatchErrorSound,
   playMatchSuccessSound,
   playVictorySound,
 } from '../utils/sound';
+import { useAppTheme } from '../utils/useAppTheme';
 
 type MatchMode = 'madness' | 'classic';
 
@@ -28,6 +35,8 @@ type Props = {
   deck: Deck;
   allDeckCards: Card[];
   soundEnabled: boolean;
+  themePreference: ThemePreference;
+  strings: Strings;
   onToggleSound: () => void;
   onBack: () => void;
   onCardResult: (cardId: string, correct: boolean) => void;
@@ -35,6 +44,7 @@ type Props = {
     xpEarned: number;
     gemsEarned: number;
     score: number;
+    accuracy: number;
     timeSec: number;
     bestStreak: number;
     pairsMatched: number;
@@ -69,11 +79,17 @@ export function MatchScreen({
   deck,
   allDeckCards,
   soundEnabled,
+  themePreference,
+  strings,
   onToggleSound,
   onBack,
   onCardResult,
   onCompleteMatch,
 }: Props) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
+
   const [mode, setMode] = useState<MatchMode>('madness');
   const [roundSeed, setRoundSeed] = useState(0);
   const [wave, setWave] = useState(1);
@@ -107,19 +123,39 @@ export function MatchScreen({
   const [finished, setFinished] = useState(false);
   const [reportedFinish, setReportedFinish] = useState(false);
 
-  const shakeAnim = useRef(new Animated.Value(0)).current;
+  const shakeX = useSharedValue(0);
+  const progressBar = useSharedValue(0);
+
+  const progressRatio = roundCards.length
+    ? matchedIds.length / roundCards.length
+    : 0;
+
+  useEffect(() => {
+    progressBar.value = reducedMotion
+      ? progressRatio
+      : withTiming(progressRatio, { duration: 220 });
+  }, [progressRatio, progressBar, reducedMotion]);
 
   function triggerShake() {
-    shakeAnim.setValue(0);
-    Animated.sequence([
-      Animated.timing(shakeAnim, { toValue: 8, duration: 50, useNativeDriver: false }),
-      Animated.timing(shakeAnim, { toValue: -8, duration: 50, useNativeDriver: false }),
-      Animated.timing(shakeAnim, { toValue: 5, duration: 45, useNativeDriver: false }),
-      Animated.timing(shakeAnim, { toValue: 0, duration: 45, useNativeDriver: false }),
-    ]).start();
+    if (reducedMotion) return;
+    shakeX.value = withSequence(
+      withTiming(8, { duration: 45 }),
+      withTiming(-8, { duration: 45 }),
+      withTiming(5, { duration: 40 }),
+      withTiming(0, { duration: 40 })
+    );
   }
 
+  const columnsStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: shakeX.value }],
+  }));
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${Math.round(progressBar.value * 100)}%`,
+  }));
+
   function resetMatch(nextMode: MatchMode = mode) {
+    hapticSelection();
     setMode(nextMode);
     setWave(1);
     setSelectedLeft(null);
@@ -169,7 +205,9 @@ export function MatchScreen({
   );
 
   const totalScore =
-    mode === 'classic' ? score + bonuses.totalBonus : score + (hearts > 0 ? wave * 20 : 0);
+    mode === 'classic'
+      ? score + bonuses.totalBonus
+      : score + (hearts > 0 ? wave * 20 : 0);
   const accuracy =
     attempts > 0 ? Math.round(((attempts - mistakes) / attempts) * 100) : 100;
   const baseXp = Math.max(
@@ -189,10 +227,12 @@ export function MatchScreen({
     if (finished && !reportedFinish) {
       setReportedFinish(true);
       playVictorySound(soundEnabled);
+      hapticSuccess();
       onCompleteMatch({
         xpEarned,
         gemsEarned,
         score: totalScore,
+        accuracy,
         timeSec: totalTimePlayed,
         bestStreak,
         pairsMatched: totalPairsMatched,
@@ -207,6 +247,7 @@ export function MatchScreen({
     xpEarned,
     gemsEarned,
     totalScore,
+    accuracy,
     totalTimePlayed,
     bestStreak,
     totalPairsMatched,
@@ -227,6 +268,7 @@ export function MatchScreen({
       const nextTotalPairs = totalPairsMatched + 1;
 
       playMatchSuccessSound(nextStreak, soundEnabled);
+      hapticSuccess();
       setWrongPair(null);
       setMatchedIds(nextMatched);
       setStreak(nextStreak);
@@ -241,15 +283,14 @@ export function MatchScreen({
       const mult = getComboMultiplier(nextStreak);
       setCallout(
         nextStreak >= 4
-          ? `🔥 FEVER ${mult}x! +${pts} pts`
+          ? `Fever ${mult}x · +${pts}`
           : nextStreak >= 2
-          ? `⚡ ${mult}x Combo · +${pts}`
+          ? `${mult}x combo · +${pts}`
           : `+${pts} pts`
       );
 
       if (nextMatched.length === roundCards.length) {
         if (mode === 'madness') {
-          // Advance to next wave with time bonus + restore 1 heart!
           setTimeout(() => {
             setWave((w) => w + 1);
             setMatchedIds([]);
@@ -257,7 +298,7 @@ export function MatchScreen({
             setSelectedRight(null);
             setTimeLeft((t) => Math.min(90, t + WAVE_TIME_BONUS));
             setHearts((h) => Math.min(MAX_HEARTS, h + 1));
-            setCallout(`🎉 Wave ${wave} cleared! +${WAVE_TIME_BONUS}s & +1 ❤️`);
+            setCallout(`Wave ${wave} cleared · +${WAVE_TIME_BONUS}s`);
           }, 260);
         } else {
           setFinished(true);
@@ -265,19 +306,20 @@ export function MatchScreen({
       }
     } else {
       playMatchErrorSound(soundEnabled);
+      hapticWarning();
       triggerShake();
       const nextHearts = Math.max(0, hearts - 1);
       setMistakes((m) => m + 1);
       setStreak(0);
       setHearts(nextHearts);
       setScore((s) => Math.max(0, s - 5));
-      setCallout('Combo broken! -1 ❤️');
+      setCallout('Combo reset · -1 heart');
       setWrongPair({
         leftId,
         rightId,
         hint: leftCard
           ? `“${leftCard.term}” = “${leftCard.translation}”`
-          : 'Not a match — try again!',
+          : 'Not a match — try again.',
       });
       setSelectedLeft(null);
       setSelectedRight(null);
@@ -291,6 +333,7 @@ export function MatchScreen({
 
   function handleSelectLeft(cardId: string) {
     if (finished || matchedIds.includes(cardId)) return;
+    hapticSelection();
     setWrongPair(null);
     setSelectedLeft(cardId);
     if (selectedRight) {
@@ -300,6 +343,7 @@ export function MatchScreen({
 
   function handleSelectRight(cardId: string) {
     if (finished || matchedIds.includes(cardId)) return;
+    hapticSelection();
     setWrongPair(null);
     setSelectedRight(cardId);
     if (selectedLeft) {
@@ -309,9 +353,6 @@ export function MatchScreen({
 
   const multiplier = getComboMultiplier(streak);
   const inFever = streak >= 4;
-  const progressPct = roundCards.length
-    ? Math.round((matchedIds.length / roundCards.length) * 100)
-    : 0;
 
   if (finished) {
     const outOfHearts = mode === 'madness' && hearts === 0;
@@ -319,137 +360,229 @@ export function MatchScreen({
       mode === 'classic'
         ? matchedIds.length === roundCards.length
         : !outOfHearts && totalPairsMatched > 0;
+
     return (
-      <SafeAreaView style={styles.safe}>
+      <View
+        style={[
+          styles.safe,
+          {
+            backgroundColor: theme.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <ScrollView contentContainerStyle={styles.summaryScroll}>
-          <View style={styles.summaryCard}>
+          <View
+            style={[
+              styles.summaryCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
             <View
               style={[
                 styles.trophyCircle,
-                { backgroundColor: won ? colors.goldPale : colors.orangePale },
+                { backgroundColor: won ? theme.goldSoft : theme.warningSoft },
               ]}
             >
               <Ionicons
                 name={outOfHearts ? 'heart-dislike' : won ? 'trophy' : 'time-outline'}
-                size={40}
-                color={outOfHearts ? colors.red : won ? colors.gold : colors.orange}
+                size={36}
+                color={outOfHearts ? theme.danger : won ? theme.goldIcon : theme.warningIcon}
               />
             </View>
 
             {isNewBest && (
-              <View style={styles.bestBadge}>
-                <Ionicons name="star" size={14} color="#946800" />
-                <Text style={styles.bestBadgeText}>NEW PERSONAL BEST</Text>
+              <View style={[styles.bestBadge, { backgroundColor: theme.goldSoft }]}>
+                <Ionicons name="star" size={16} color={theme.gold} />
+                <Text style={[styles.bestBadgeText, { color: theme.gold }]}>
+                  NEW PERSONAL BEST
+                </Text>
               </View>
             )}
 
-            <Text style={styles.summaryTitle}>
+            <Text style={[styles.summaryTitle, { color: theme.text }]}>
               {outOfHearts
-                ? 'Out of Hearts!'
+                ? 'Out of hearts'
                 : mode === 'madness'
-                ? `Match Madness · Wave ${wave}`
+                ? `Match Rush · Wave ${wave}`
                 : won
-                ? 'Sprint Complete!'
-                : "Time's Up!"}
+                ? 'Sprint complete'
+                : 'Time up'}
             </Text>
-            <Text style={styles.summarySub}>
+            <Text style={[styles.summarySub, { color: theme.textMuted }]}>
               {deck.title} · {totalPairsMatched} pairs matched
             </Text>
 
             <View style={styles.rewardPillRow}>
-              <View style={styles.xpBanner}>
-                <Ionicons name="flash" size={20} color={colors.purple} />
-                <Text style={styles.xpBannerText}>+{xpEarned} XP</Text>
+              <View style={[styles.xpBanner, { backgroundColor: theme.accentSoft }]}>
+                <Ionicons name="flash" size={18} color={theme.accentText} />
+                <Text style={[styles.xpBannerText, { color: theme.accentText }]}>
+                  +{xpEarned} XP
+                </Text>
               </View>
-              <View style={[styles.xpBanner, { backgroundColor: colors.goldPale }]}>
-                <Ionicons name="diamond" size={18} color="#B87A00" />
-                <Text style={[styles.xpBannerText, { color: '#946800' }]}>
+              <View style={[styles.xpBanner, { backgroundColor: theme.goldSoft }]}>
+                <Ionicons name="diamond" size={16} color={theme.gold} />
+                <Text style={[styles.xpBannerText, { color: theme.gold }]}>
                   +{gemsEarned} Gems
                 </Text>
               </View>
             </View>
 
             {feverHit && (
-              <Text style={styles.feverNote}>
-                🔥 Combo Fever bonus (+25% XP) unlocked this round!
+              <Text style={[styles.feverNote, { color: theme.warning }]}>
+                Combo Fever unlocked (+25% bonus XP)
               </Text>
             )}
 
             <View style={styles.metricsGrid}>
-              <View style={styles.metricTile}>
-                <Text style={styles.metricValue}>{totalScore}</Text>
-                <Text style={styles.metricLabel}>Score</Text>
+              <View
+                style={[styles.metricTile, { backgroundColor: theme.surfaceMuted }]}
+              >
+                <Text style={[styles.metricValue, { color: theme.text }]}>
+                  {totalScore}
+                </Text>
+                <Text style={[styles.metricLabel, { color: theme.textMuted }]}>
+                  Score
+                </Text>
               </View>
-              <View style={styles.metricTile}>
-                <Text style={styles.metricValue}>{accuracy}%</Text>
-                <Text style={styles.metricLabel}>Accuracy</Text>
+              <View
+                style={[styles.metricTile, { backgroundColor: theme.surfaceMuted }]}
+              >
+                <Text style={[styles.metricValue, { color: theme.success }]}>
+                  {accuracy}%
+                </Text>
+                <Text style={[styles.metricLabel, { color: theme.textMuted }]}>
+                  Accuracy
+                </Text>
               </View>
-              <View style={styles.metricTile}>
-                <Text style={styles.metricValue}>{bestStreak}x</Text>
-                <Text style={styles.metricLabel}>Best Combo</Text>
+              <View
+                style={[styles.metricTile, { backgroundColor: theme.surfaceMuted }]}
+              >
+                <Text style={[styles.metricValue, { color: theme.warning }]}>
+                  {bestStreak}x
+                </Text>
+                <Text style={[styles.metricLabel, { color: theme.textMuted }]}>
+                  Best combo
+                </Text>
               </View>
-              <View style={styles.metricTile}>
-                <Text style={styles.metricValue}>{totalTimePlayed}s</Text>
-                <Text style={styles.metricLabel}>Time</Text>
+              <View
+                style={[styles.metricTile, { backgroundColor: theme.surfaceMuted }]}
+              >
+                <Text style={[styles.metricValue, { color: theme.text }]}>
+                  {totalTimePlayed}s
+                </Text>
+                <Text style={[styles.metricLabel, { color: theme.textMuted }]}>
+                  Time
+                </Text>
               </View>
             </View>
 
-            <Pressable style={styles.playAgainBtn} onPress={() => resetMatch(mode)}>
-              <Ionicons name="refresh" size={18} color={colors.white} />
-              <Text style={styles.playAgainText}>Play Again</Text>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.playAgainBtn, { backgroundColor: theme.accent }]}
+              onPress={() => resetMatch(mode)}
+            >
+              <Ionicons name="refresh" size={18} color={theme.onAccent} />
+              <Text style={[styles.playAgainText, { color: theme.onAccent }]}>
+                {strings.matchPlayAgain}
+              </Text>
             </Pressable>
 
-            <Pressable style={styles.backDeckBtn} onPress={onBack}>
-              <Text style={styles.backDeckText}>Back to {deck.title}</Text>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.backDeckBtn}
+              onPress={onBack}
+            >
+              <Text style={[styles.backDeckText, { color: theme.accentText }]}>
+                Back to {deck.title}
+              </Text>
             </Pressable>
           </View>
         </ScrollView>
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.topRow}>
-          <Pressable onPress={onBack}>
-            <Text style={styles.back}>✕  Quit</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.quitBtn}
+            onPress={onBack}
+          >
+            <Ionicons name="close" size={20} color={theme.textMuted} />
+            <Text style={[styles.back, { color: theme.textMuted }]}>{strings.matchQuit}</Text>
           </Pressable>
 
-          <View style={styles.modeSwitchRow}>
+          <View
+            style={[
+              styles.modeSwitchRow,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
             <Pressable
-              style={[styles.modeChip, mode === 'madness' && styles.modeChipActive]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: mode === 'madness' }}
+              style={[
+                styles.modeChip,
+                mode === 'madness' && { backgroundColor: theme.accent },
+              ]}
               onPress={() => resetMatch('madness')}
             >
               <Text
                 style={[
                   styles.modeChipText,
-                  mode === 'madness' && styles.modeChipTextActive,
+                  { color: mode === 'madness' ? theme.onAccent : theme.textMuted },
                 ]}
               >
-                Waves
+                {strings.matchWaves}
               </Text>
             </Pressable>
             <Pressable
-              style={[styles.modeChip, mode === 'classic' && styles.modeChipActive]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: mode === 'classic' }}
+              style={[
+                styles.modeChip,
+                mode === 'classic' && { backgroundColor: theme.accent },
+              ]}
               onPress={() => resetMatch('classic')}
             >
               <Text
                 style={[
                   styles.modeChipText,
-                  mode === 'classic' && styles.modeChipTextActive,
+                  { color: mode === 'classic' ? theme.onAccent : theme.textMuted },
                 ]}
               >
-                Sprint
+                {strings.matchSprint}
               </Text>
             </Pressable>
           </View>
 
-          <Pressable onPress={onToggleSound} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={soundEnabled ? 'Mute sound' : 'Unmute sound'}
+            style={styles.soundBtn}
+            onPress={() => {
+              hapticSelection();
+              onToggleSound();
+            }}
+          >
             <Ionicons
               name={soundEnabled ? 'volume-high-outline' : 'volume-mute-outline'}
               size={22}
-              color={colors.muted}
+              color={theme.textMuted}
             />
           </Pressable>
         </View>
@@ -461,7 +594,7 @@ export function MatchScreen({
                 key={idx}
                 name={idx < hearts ? 'heart' : 'heart-outline'}
                 size={16}
-                color={idx < hearts ? colors.red : '#CBC8D8'}
+                color={idx < hearts ? theme.danger : theme.border}
               />
             ))}
           </View>
@@ -470,37 +603,62 @@ export function MatchScreen({
             <View
               style={[
                 styles.comboPill,
-                inFever
-                  ? styles.comboFever
-                  : streak >= 2
-                  ? styles.comboHot
-                  : styles.comboCool,
+                {
+                  backgroundColor: inFever
+                    ? theme.warningIcon
+                    : streak >= 2
+                    ? theme.warningSoft
+                    : theme.surface,
+                  borderColor: theme.border,
+                  borderWidth: streak >= 2 ? 0 : 1,
+                },
               ]}
             >
               <Ionicons
                 name="flame"
-                size={15}
-                color={inFever ? colors.white : streak >= 2 ? colors.orange : colors.muted}
+                size={16}
+                color={
+                  inFever
+                    ? theme.onAccent
+                    : streak >= 2
+                    ? theme.warning
+                    : theme.textMuted
+                }
               />
               <Text
                 style={[
                   styles.comboText,
-                  inFever
-                    ? { color: colors.white }
-                    : streak >= 2 && { color: colors.orange },
+                  {
+                    color: inFever
+                      ? theme.onAccent
+                      : streak >= 2
+                      ? theme.warning
+                      : theme.textMuted,
+                  },
                 ]}
               >
                 {multiplier}x
               </Text>
             </View>
-            <View style={[styles.timerPill, timeLeft <= 10 && styles.timerUrgent]}>
+            <View
+              style={[
+                styles.timerPill,
+                {
+                  backgroundColor: timeLeft <= 10 ? theme.dangerSoft : theme.surface,
+                  borderColor: timeLeft <= 10 ? theme.danger : theme.border,
+                },
+              ]}
+            >
               <Ionicons
                 name="time-outline"
-                size={15}
-                color={timeLeft <= 10 ? colors.red : colors.ink}
+                size={16}
+                color={timeLeft <= 10 ? theme.danger : theme.text}
               />
               <Text
-                style={[styles.timerText, timeLeft <= 10 && { color: colors.red }]}
+                style={[
+                  styles.timerText,
+                  { color: timeLeft <= 10 ? theme.danger : theme.text },
+                ]}
               >
                 {timeLeft}s
               </Text>
@@ -508,39 +666,41 @@ export function MatchScreen({
           </View>
         </View>
 
-        <View style={styles.progressTrack}>
-          <View
+        <View style={[styles.progressTrack, { backgroundColor: theme.border }]}>
+          <Animated.View
             style={[
               styles.progressFill,
-              {
-                width: `${progressPct}%`,
-                backgroundColor: inFever ? colors.orange : colors.green,
-              },
+              { backgroundColor: inFever ? theme.warningIcon : theme.accent },
+              progressFillStyle,
             ]}
           />
         </View>
 
         <View style={styles.scoreSubRow}>
-          <Text style={styles.kicker}>
-            {mode === 'madness' ? `WAVE ${wave}` : 'CLASSIC SPRINT'} · {deck.title.toUpperCase()}
+          <Text style={[styles.kicker, { color: theme.textMuted }]}>
+            {mode === 'madness' ? `WAVE ${wave}` : 'SPRINT'} · {deck.title.toUpperCase()}
           </Text>
-          <Text style={styles.scoreInline}>{score} pts</Text>
+          <Text style={[styles.scoreInline, { color: theme.accentText }]}>
+            {score} pts
+          </Text>
         </View>
 
         <View style={styles.headingRow}>
-          <Text style={styles.heading}>
-            {inFever ? '🔥 Combo Fever!' : 'Match the pairs.'}
+          <Text style={[styles.heading, { color: theme.text }]}>
+            {inFever ? strings.matchFever : strings.matchTitle}
           </Text>
           {callout && (
-            <View style={styles.calloutBadge}>
-              <Text style={styles.calloutText}>{callout}</Text>
+            <View
+              style={[styles.calloutBadge, { backgroundColor: theme.accentSoft }]}
+            >
+              <Text style={[styles.calloutText, { color: theme.accentText }]}>
+                {callout}
+              </Text>
             </View>
           )}
         </View>
 
-        <Animated.View
-          style={[styles.columns, { transform: [{ translateX: shakeAnim }] }]}
-        >
+        <Animated.View style={[styles.columns, columnsStyle]}>
           <View style={styles.column}>
             {leftIds.map((cardId) => {
               const card = roundCards.find((c) => c.id === cardId);
@@ -551,23 +711,43 @@ export function MatchScreen({
               return (
                 <Pressable
                   key={`L-${wave}-${cardId}`}
+                  accessibilityRole="button"
                   disabled={isMatched}
                   onPress={() => handleSelectLeft(cardId)}
                   style={[
                     styles.tile,
-                    isSelected && styles.tileSelected,
-                    isWrong && styles.tileWrong,
-                    isMatched && styles.tileMatched,
+                    {
+                      backgroundColor: isMatched
+                        ? theme.successSoft
+                        : isWrong
+                        ? theme.dangerSoft
+                        : isSelected
+                        ? theme.accentSoft
+                        : theme.surface,
+                      borderColor: isMatched
+                        ? theme.success
+                        : isWrong
+                        ? theme.danger
+                        : isSelected
+                        ? theme.accent
+                        : theme.border,
+                      opacity: isMatched ? 0.6 : 1,
+                    },
                   ]}
                 >
-                  <Text style={[styles.tileText, isMatched && styles.tileTextMatched]}>
+                  <Text
+                    style={[
+                      styles.tileText,
+                      { color: isMatched ? theme.success : theme.text },
+                    ]}
+                  >
                     {card.term}
                   </Text>
                   {isMatched && (
                     <Ionicons
                       name="checkmark-circle"
                       size={16}
-                      color={colors.green}
+                      color={theme.success}
                       style={styles.tileCheck}
                     />
                   )}
@@ -586,23 +766,43 @@ export function MatchScreen({
               return (
                 <Pressable
                   key={`R-${wave}-${cardId}`}
+                  accessibilityRole="button"
                   disabled={isMatched}
                   onPress={() => handleSelectRight(cardId)}
                   style={[
                     styles.tile,
-                    isSelected && styles.tileSelected,
-                    isWrong && styles.tileWrong,
-                    isMatched && styles.tileMatched,
+                    {
+                      backgroundColor: isMatched
+                        ? theme.successSoft
+                        : isWrong
+                        ? theme.dangerSoft
+                        : isSelected
+                        ? theme.accentSoft
+                        : theme.surface,
+                      borderColor: isMatched
+                        ? theme.success
+                        : isWrong
+                        ? theme.danger
+                        : isSelected
+                        ? theme.accent
+                        : theme.border,
+                      opacity: isMatched ? 0.6 : 1,
+                    },
                   ]}
                 >
-                  <Text style={[styles.tileText, isMatched && styles.tileTextMatched]}>
+                  <Text
+                    style={[
+                      styles.tileText,
+                      { color: isMatched ? theme.success : theme.text },
+                    ]}
+                  >
                     {card.translation}
                   </Text>
                   {isMatched && (
                     <Ionicons
                       name="checkmark-circle"
                       size={16}
-                      color={colors.green}
+                      color={theme.success}
                       style={styles.tileCheck}
                     />
                   )}
@@ -613,118 +813,146 @@ export function MatchScreen({
         </Animated.View>
 
         {wrongPair && (
-          <View style={styles.hintBanner}>
-            <Ionicons name="bulb-outline" size={18} color={colors.orange} />
-            <Text style={styles.hintText}>{wrongPair.hint}</Text>
+          <View
+            style={[
+              styles.hintBanner,
+              { backgroundColor: theme.warningSoft, borderColor: theme.warning },
+            ]}
+          >
+            <Ionicons name="bulb-outline" size={20} color={theme.warning} />
+            <Text style={[styles.hintText, { color: theme.text }]}>
+              {wrongPair.hint}
+            </Text>
           </View>
         )}
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
-  scroll: { padding: 20, paddingBottom: 40, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  back: { color: colors.muted, fontWeight: '800', fontSize: 15 },
+  safe: { flex: 1 },
+  scroll: {
+    padding: spacing.sm,
+    paddingBottom: spacing.xl,
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  topRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+    marginBottom: spacing.xs,
+  },
+  quitBtn: {
+    minHeight: 48,
+    minWidth: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  back: { ...typography.label },
   modeSwitchRow: {
     flexDirection: 'row',
-    backgroundColor: colors.white,
-    borderRadius: 16,
-    padding: 3,
+    borderRadius: radii.md,
+    padding: 4,
     borderWidth: 1,
-    borderColor: colors.line,
   },
-  modeChip: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 13 },
-  modeChipActive: { backgroundColor: colors.purple },
-  modeChipText: { color: colors.muted, fontWeight: '800', fontSize: 12 },
-  modeChipTextActive: { color: colors.white },
-  hudBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  modeChip: {
+    minHeight: 40,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.sm,
+    justifyContent: 'center',
+  },
+  modeChipText: { ...typography.caption },
+  soundBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hudBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.xs,
+  },
   heartsRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
-  hudRight: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  hudRight: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center' },
   comboPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
+    paddingHorizontal: spacing.xs,
+    minHeight: 32,
+    borderRadius: radii.full,
   },
-  comboFever: { backgroundColor: colors.orange },
-  comboHot: { backgroundColor: colors.orangePale },
-  comboCool: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
-  comboText: { fontWeight: '800', fontSize: 13, color: colors.muted },
+  comboText: { ...typography.numeric },
   timerPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 16,
-    backgroundColor: colors.white,
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    minHeight: 32,
+    borderRadius: radii.full,
     borderWidth: 1,
-    borderColor: colors.line,
   },
-  timerUrgent: { backgroundColor: colors.redPale, borderColor: colors.red },
-  timerText: { fontWeight: '800', fontSize: 13, color: colors.ink },
+  timerText: { ...typography.numeric },
   progressTrack: {
-    height: 9,
-    borderRadius: 6,
-    backgroundColor: colors.line,
+    height: 8,
+    borderRadius: radii.full,
     overflow: 'hidden',
-    marginBottom: 12,
+    marginBottom: spacing.sm,
   },
-  progressFill: { height: '100%', borderRadius: 6 },
-  scoreSubRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  kicker: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
-  scoreInline: { color: colors.purple, fontSize: 13, fontWeight: '800' },
+  progressFill: { height: '100%', borderRadius: radii.full },
+  scoreSubRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  kicker: { ...typography.caption, letterSpacing: 1 },
+  scoreInline: { ...typography.numeric },
   headingRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: 4,
-    marginBottom: 14,
-    gap: 8,
+    marginBottom: spacing.sm,
+    gap: spacing.xs,
   },
-  heading: { color: colors.ink, fontSize: 21, fontWeight: '800' },
+  heading: { ...typography.heading },
   calloutBadge: {
-    backgroundColor: colors.pale,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
   },
-  calloutText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
-  columns: { flexDirection: 'row', gap: 10 },
+  calloutText: { ...typography.caption },
+  columns: { flexDirection: 'row', gap: spacing.xs },
   column: { flex: 1 },
   tile: {
-    backgroundColor: colors.white,
-    borderRadius: 15,
+    borderRadius: radii.lg,
     borderWidth: 1.5,
-    borderColor: colors.line,
-    padding: 14,
-    minHeight: 62,
+    padding: spacing.sm,
+    minHeight: 64,
     justifyContent: 'center',
-    marginBottom: 10,
+    marginBottom: spacing.xs,
   },
-  tileSelected: { borderColor: colors.purple, backgroundColor: colors.pale },
-  tileWrong: { borderColor: colors.red, backgroundColor: colors.redPale },
-  tileMatched: { borderColor: colors.green, backgroundColor: colors.greenPale, opacity: 0.5 },
-  tileText: { color: colors.ink, fontWeight: '700', fontSize: 14, paddingRight: 18 },
-  tileTextMatched: { color: colors.green },
-  tileCheck: { position: 'absolute', right: 10, top: 10 },
+  tileText: { ...typography.label, paddingRight: spacing.md },
+  tileCheck: { position: 'absolute', right: 12, top: 12 },
   hintBanner: {
-    backgroundColor: colors.orangePale,
-    borderRadius: 14,
-    padding: 13,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 8,
+    gap: spacing.xs,
+    marginTop: spacing.xs,
   },
-  hintText: { color: colors.ink, fontWeight: '700', fontSize: 13, flex: 1 },
+  hintText: { ...typography.label, flex: 1 },
   summaryScroll: {
-    padding: 20,
+    padding: spacing.md,
     justifyContent: 'center',
     flexGrow: 1,
     maxWidth: 520,
@@ -732,74 +960,77 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   summaryCard: {
-    backgroundColor: colors.white,
-    borderRadius: 26,
-    padding: 24,
+    borderRadius: radii.xl,
+    padding: spacing.md,
     borderWidth: 1,
-    borderColor: colors.line,
     alignItems: 'center',
   },
   trophyCircle: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
+    width: 72,
+    height: 72,
+    borderRadius: radii.full,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: spacing.sm,
   },
   bestBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.goldPale,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    marginBottom: 10,
+    gap: 4,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    marginBottom: spacing.xs,
   },
-  bestBadgeText: { color: '#946800', fontWeight: '800', fontSize: 11, letterSpacing: 0.8 },
-  summaryTitle: { color: colors.ink, fontSize: 24, fontWeight: '800', textAlign: 'center' },
-  summarySub: { color: colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' },
-  rewardPillRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  bestBadgeText: { ...typography.caption, letterSpacing: 0.8 },
+  summaryTitle: { ...typography.title, textAlign: 'center' },
+  summarySub: { ...typography.body, marginTop: 4, textAlign: 'center' },
+  rewardPillRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
   xpBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.pale,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 16,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.full,
   },
-  xpBannerText: { color: colors.purple, fontWeight: '800', fontSize: 15 },
-  feverNote: {
-    color: colors.orange,
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 10,
-    textAlign: 'center',
+  xpBannerText: { ...typography.numeric },
+  feverNote: { ...typography.caption, marginTop: spacing.xs, textAlign: 'center' },
+  metricsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.md,
+    width: '100%',
   },
-  metricsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16, width: '100%' },
   metricTile: {
     width: '48%',
-    backgroundColor: colors.paper,
-    borderRadius: 14,
-    padding: 12,
+    borderRadius: radii.md,
+    padding: spacing.sm,
     alignItems: 'center',
   },
-  metricValue: { color: colors.ink, fontSize: 20, fontWeight: '800' },
-  metricLabel: { color: colors.muted, fontSize: 11, fontWeight: '700', marginTop: 2 },
+  metricValue: { ...typography.numericLarge },
+  metricLabel: { ...typography.caption, marginTop: 4 },
   playAgainBtn: {
     width: '100%',
-    backgroundColor: colors.purple,
-    borderRadius: 15,
-    padding: 15,
+    minHeight: 48,
+    borderRadius: radii.lg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    marginTop: 18,
+    gap: spacing.xs,
+    marginTop: spacing.md,
   },
-  playAgainText: { color: colors.white, fontWeight: '800', fontSize: 15 },
-  backDeckBtn: { paddingVertical: 13, marginTop: 4 },
-  backDeckText: { color: colors.purple, fontWeight: '800', fontSize: 14 },
+  playAgainText: { ...typography.bodyStrong },
+  backDeckBtn: {
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  backDeckText: { ...typography.label },
 });

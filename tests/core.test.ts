@@ -14,19 +14,27 @@ import {
   advanceQuestProgress,
   awardXp,
   boostCardFromGame,
+  buildHeatmapMatrix,
+  buildWeightedWeakQuiz,
   buyStreakFreeze,
   calculateLevel,
   calculateMatchFinishBonus,
   calculateMatchPairPoints,
+  cardFailureWeight,
   claimQuestReward,
   createDailyQuests,
   decodeGroupScoreCode,
   encodeGroupScoreCode,
   evaluateUnlockedBadges,
+  formatStudyDuration,
   getComboMultiplier,
   getDateKey,
   getLeagueInfo,
+  getRecentWeekStrip,
   getWeekKey,
+  incrementDailyActivity,
+  nextIntervalDays,
+  recordSessionActivity,
   scheduleCard,
   STREAK_FREEZE_COST,
   syncDailyStats,
@@ -37,6 +45,10 @@ function makeBaseStats(date = new Date('2026-12-01T10:00:00')): ProfileStats {
   const key = getDateKey(date);
   return {
     displayName: 'Ermek',
+    joinedAt: key,
+    coverPresetId: 'amber',
+    coverImageUrl: null,
+    avatarImageUrl: null,
     xp: 0,
     weeklyXp: 0,
     weekKey: getWeekKey(date),
@@ -47,8 +59,15 @@ function makeBaseStats(date = new Date('2026-12-01T10:00:00')): ProfileStats {
     gems: 30,
     streakFreezes: 1,
     bestMatchCombo: 0,
+    bestQuizAccuracy: 0,
     totalMatchesCompleted: 0,
+    totalSessionsStarted: 0,
+    totalSessionsCompleted: 0,
+    totalCardsStudied: 0,
+    totalStudySeconds: 0,
     totalScansCompleted: 0,
+    activityByDate: {},
+    recentSessions: [],
     unlockedBadges: [],
     dailyQuests: createDailyQuests(key),
     questsDate: key,
@@ -393,4 +412,113 @@ test('authCore registers and verifies user accounts cleanly', () => {
       password: 'wrong',
     })
   );
+});
+
+test('buildWeightedWeakQuiz prioritizes frequently missed cards across all decks', () => {
+  const strongCard: Card = {
+    id: 'strong',
+    deckId: 'd1',
+    term: 'Easy',
+    translation: 'Оңай',
+    dueAt: 0,
+    interval: 8,
+    streak: 5,
+    mastery: 95,
+    lapses: 0,
+  };
+  const weakCard: Card = {
+    id: 'weak',
+    deckId: 'd2',
+    term: 'Resilience',
+    translation: 'Төзімділік',
+    dueAt: 0,
+    interval: 0,
+    streak: 0,
+    mastery: 10,
+    lapses: 7,
+  };
+
+  assert.ok(cardFailureWeight(weakCard) > cardFailureWeight(strongCard) * 20);
+
+  let weakFirstCount = 0;
+  for (let i = 0; i < 40; i += 1) {
+    const quiz = buildWeightedWeakQuiz([strongCard, weakCard], 1);
+    if (quiz[0]?.id === 'weak') weakFirstCount += 1;
+  }
+  assert.ok(weakFirstCount >= 32, `Expected weak card most of the time, got ${weakFirstCount}/40`);
+
+  const strip = getRecentWeekStrip('2026-12-07', 3, new Date('2026-12-07T10:00:00'));
+  assert.equal(strip.length, 7);
+  assert.equal(strip.filter((d) => d.completed).length, 3);
+  assert.equal(strip[6].isToday, true);
+  assert.equal(strip[6].completed, true);
+});
+
+test('SM-2 scheduleCard grades, heatmap matrix, and session history work', () => {
+  const baseCard: Card = {
+    id: 's1',
+    deckId: 'd1',
+    term: 'Resilience',
+    translation: 'Төзімділік',
+    dueAt: 0,
+    interval: 4,
+    ease: 2.5,
+    streak: 2,
+    mastery: 50,
+    lapses: 0,
+  };
+
+  assert.equal(nextIntervalDays(baseCard, 'hard'), 5);
+  assert.equal(nextIntervalDays(baseCard, 'good'), 10);
+
+  const hardCard = scheduleCard(baseCard, 'hard', 1000);
+  assert.equal(hardCard.interval, 5);
+  assert.equal(hardCard.ease, 2.4);
+
+  const againCard = scheduleCard(baseCard, 'again', 1000);
+  assert.equal(againCard.interval, 0);
+  assert.equal(againCard.lapses, 1);
+
+  const now = new Date('2026-12-07T12:00:00');
+  let stats = makeBaseStats(now);
+  stats = recordSessionActivity(
+    stats,
+    {
+      mode: 'quiz',
+      deckTitle: 'Medical',
+      score: 9,
+      accuracy: 90,
+      cardsCount: 10,
+      durationSec: 65,
+      xpEarned: 118,
+    },
+    now
+  );
+
+  assert.equal(stats.totalCardsStudied, 10);
+  assert.equal(stats.totalSessionsCompleted, 1);
+  assert.equal(stats.bestQuizAccuracy, 90);
+  assert.equal(formatStudyDuration(3665), '01:01:05');
+
+  const cols = buildHeatmapMatrix(stats.activityByDate, 12, now, stats.joinedAt);
+  assert.equal(cols.length, 12);
+  // New user starting on Day 1 anchors at column 0 (left) and grows left -> right.
+  const todayCell = cols[0].days.find((d) => d.isToday);
+  assert.ok(todayCell);
+  assert.equal(todayCell.count, 10);
+  assert.equal(todayCell.level, 2);
+
+  // Mid-session activity increments today's cell immediately.
+  stats = incrementDailyActivity(stats, 3, now);
+  const colsUpdated = buildHeatmapMatrix(stats.activityByDate, 12, now, stats.joinedAt);
+  assert.equal(colsUpdated[0].days.find((d) => d.isToday)?.count, 13);
+
+  // Veteran user with >11 weeks of history shifts to rolling 12-week window (today at col 11).
+  const veteranCols = buildHeatmapMatrix(
+    { ...stats.activityByDate, '2026-09-01': 5 },
+    12,
+    now,
+    '2026-09-01'
+  );
+  assert.equal(veteranCols[11].days.find((d) => d.isToday)?.count, 13);
 });

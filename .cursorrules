@@ -51,7 +51,7 @@ Default type scale (dp; define once in `theme.ts`):
 
 - **60% neutral background:** one clean base surface per mode (`background`). No muddy or multi-color gradient backgrounds. Layers are separated by surface color, a subtle border, or light elevation — not by gradients.
 - **30% cards and containers:** `surface` tokens with a 1dp subtle `border` token or light elevation (`elevation` 1–2 on Android, a soft low-opacity shadow on iOS).
-- **10% single accent:** `colors.purple` (`#6757D9`), the app's existing primary, plus one dark-mode variant. Reserved for the primary CTA on a screen, active/selected states, focus rings, and progress indicators. Never for large surfaces or long text.
+- **10% single accent:** `accent` (`#E2B714`, Monkeytype-inspired amber-gold, paired with dark charcoal `#323437` / `#2C2E31` in dark mode and warm ivory `#F2F1EC` / `#FFFFFF` in light mode). Reserved for the primary CTA on a screen, active/selected states, focus rings, and progress indicators. Never for large surfaces or long text.
 - Semantic colors carry meaning and are not accents: `success` (correct), `danger` (incorrect / "Again"), `warning` (streak / attention). Status is never conveyed by color alone — pair it with an icon or text.
 - `deckColors` are identity tints for deck badges only — never for text or CTAs.
 - **Light and dark are both mandatory.** Define every color token as a light + dark pair in `theme.ts` and resolve it with `useColorScheme()`. Keep `userInterfaceStyle: "automatic"` in `app.json` and let `<StatusBar style="auto" />` follow the scheme.
@@ -81,7 +81,7 @@ Default type scale (dp; define once in `theme.ts`):
 - `babel-preset-expo` 54 adds the Reanimated/Worklets Babel plugin automatically once the package is installed — no hand-written `babel.config.js` for it.
 - Hoist static styles. No style objects or arrays allocated per item inside lists.
 - TypeScript `strict`: no `any`, no `@ts-ignore`. Keep scheduling and gamification logic in `src/utils/` (pure, unit-tested) and out of screens.
-- Add packages only with `npx expo install <pkg>` (SDK-matched versions). Approved for UI: `@expo-google-fonts/inter`, `@expo-google-fonts/jetbrains-mono`, `expo-font`, `expo-haptics`, `react-native-reanimated` (with `react-native-worklets`), `react-native-safe-area-context`, `@expo/vector-icons`. Ask before adding any other styling, animation, navigation, or icon package.
+- Add packages only with `npx expo install <pkg>` (SDK-matched versions). Approved for UI: `@expo-google-fonts/inter`, `@expo-google-fonts/jetbrains-mono`, `expo-font`, `expo-haptics`, `expo-speech`, `react-native-reanimated` (with `react-native-worklets`), `react-native-safe-area-context`, `@expo/vector-icons`. Ask before adding any other styling, animation, navigation, or icon package.
 
 ## 7. Redesign workflow
 
@@ -91,11 +91,4 @@ Default type scale (dp; define once in `theme.ts`):
 
 ## Known gaps to close while redesigning (remove each line once done)
 
-As of 2026-12-05 the code predates these standards. Apply them to every screen you create or redesign; do not mass-refactor screens you were not asked to touch.
-
-- [ ] Install `@expo-google-fonts/inter`, `@expo-google-fonts/jetbrains-mono`, `expo-haptics`, `react-native-reanimated`, and `react-native-safe-area-context` (none are installed yet).
-- [ ] Add `typography` / `spacing` / `radii` tokens and light + dark color pairs to `src/theme.ts`; switch `app.json` to `userInterfaceStyle: "automatic"` and `StatusBar` to `style="auto"` (currently light-only).
-- [ ] Replace the core-`SafeAreaView`-only layouts with `SafeAreaProvider` + `useSafeAreaInsets` (6 files).
-- [ ] Fix tokens that fail AA: `muted` text (4.26:1 on white), inactive nav label (2.52:1), status orange and green on white (2.35:1 / 3.33:1).
-- [ ] Normalize off-grid spacing and sub-48 touch targets; replace emoji used as icons.
-- [ ] Flashcards: add the 3D flip, haptics, and animated progress bar (currently a plain state swap with no animation).
+All UI/UX, light/dark token, EN/RU i18n, Android `BackHandler`, safe-area, Reanimated 3D flip/swipe, haptics, and TTS speech gaps are closed across all screens.

@@ -1,10 +1,25 @@
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+  Inter_700Bold,
+  Inter_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/inter';
+import {
+  JetBrainsMono_500Medium,
+  JetBrainsMono_700Bold,
+} from '@expo-google-fonts/jetbrains-mono';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  BackHandler,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,10 +27,10 @@ import {
   View,
 } from 'react-native';
 import {
-  ImportSharedDeckModal,
-  PinLockScreen,
-  ShareDeckModal,
-} from './src/components/GroupModals';
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { ActivityHeatmap } from './src/components/ActivityHeatmap';
 import { AuthScreen } from './src/screens/AuthScreen';
 import {
   DeckScreen,
@@ -34,18 +49,23 @@ import {
   starterCards,
   starterDecks,
 } from './src/storage';
-import { colors, deckColors, LANGUAGES } from './src/theme';
 import {
-  AiProvider,
+  deckColors,
+  LANGUAGES,
+  radii,
+  spacing,
+  typography,
+} from './src/theme';
+import {
   AppSettings,
   AuthUser,
   Card,
   Deck,
-  GroupPeer,
   Language,
   ProfileStats,
   Screen,
   Tab,
+  ThemePreference,
 } from './src/types';
 import {
   loadActiveUser,
@@ -53,29 +73,52 @@ import {
   signOutUser,
 } from './src/utils/auth';
 import {
-  materializeSharedDeck,
-  SharedDeckPayload,
-} from './src/utils/deckShare';
-import {
   advanceQuestProgress,
   awardXp,
   boostCardFromGame,
+  buildWeightedWeakQuiz,
   buyStreakFreeze,
   calculateLevel,
   claimQuestReward,
   evaluateUnlockedBadges,
-  getLeagueInfo,
+  incrementDailyActivity,
   isCardDue,
   makeId,
+  RecallGrade,
+  recordSessionActivity,
   scheduleCard,
   STREAK_FREEZE_COST,
 } from './src/utils/gamification';
+import { hapticSelection } from './src/utils/haptics';
+import { getStrings } from './src/utils/i18n';
+import { useAppTheme } from './src/utils/useAppTheme';
+
+const SESSION_CARD_CAP = 20;
 
 export default function App() {
+  const [fontsLoaded] = useFonts({
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    Inter_800ExtraBold,
+    JetBrainsMono_500Medium,
+    JetBrainsMono_700Bold,
+  });
+
+  return (
+    <SafeAreaProvider>
+      <AppShell fontsLoaded={fontsLoaded} />
+    </SafeAreaProvider>
+  );
+}
+
+function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
+  const insets = useSafeAreaInsets();
+
   const [hydrated, setHydrated] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [hasExistingAccounts, setHasExistingAccounts] = useState(false);
-  const [unlocked, setUnlocked] = useState(false);
   const [tab, setTab] = useState<Tab>('home');
   const [screen, setScreen] = useState<Screen>('home');
 
@@ -86,18 +129,33 @@ export default function App() {
 
   const [selectedDeckId, setSelectedDeckId] = useState<string>('medical');
   const [importInitialMode, setImportInitialMode] = useState<'new' | 'existing'>('new');
+  const [deckSearch, setDeckSearch] = useState('');
 
   const [showDeckForm, setShowDeckForm] = useState(false);
   const [newDeckName, setNewDeckName] = useState('');
   const [newDeckLanguage, setNewDeckLanguage] = useState<Language>('Russian');
 
-  const [shareDeckId, setShareDeckId] = useState<string | null>(null);
-  const [importShareOpen, setImportShareOpen] = useState(false);
-
   const [manualTerm, setManualTerm] = useState('');
+  const [manualPronunciation, setManualPronunciation] = useState('');
   const [manualTranslation, setManualTranslation] = useState('');
 
   const [sessionCards, setSessionCards] = useState<Card[]>([]);
+  const [flashReturnScreen, setFlashReturnScreen] = useState<Screen>('deck');
+  const [quizMeta, setQuizMeta] = useState<{
+    title: string;
+    subtitle: string;
+    returnScreen: Screen;
+  }>({
+    title: 'Quiz',
+    subtitle: '',
+    returnScreen: 'deck',
+  });
+
+  const theme = useAppTheme(settings.themePreference);
+  const strings = useMemo(
+    () => getStrings(settings.appLanguage),
+    [settings.appLanguage]
+  );
 
   const hydrateForUser = useCallback(async (user: AuthUser | null) => {
     const loaded = await loadAppState(user);
@@ -106,7 +164,6 @@ export default function App() {
     setStats(loaded.stats);
     setSettings(loaded.settings);
     setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
-    setUnlocked(!loaded.stats.invitePin);
   }, []);
 
   useEffect(() => {
@@ -127,6 +184,42 @@ export default function App() {
     saveAppState({ decks, cards, stats, settings }, authUser);
   }, [hydrated, authUser, decks, cards, stats, settings]);
 
+  // Android hardware back button handling so pressing Back never exits mid-session.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showDeckForm) {
+        setShowDeckForm(false);
+        return true;
+      }
+      if (screen === 'manual') {
+        setScreen('deck');
+        return true;
+      }
+      if (screen === 'flashcards') {
+        setScreen(flashReturnScreen);
+        return true;
+      }
+      if (screen === 'quiz') {
+        setScreen(quizMeta.returnScreen);
+        return true;
+      }
+      if (screen === 'match') {
+        setScreen('deck');
+        return true;
+      }
+      if (screen === 'import' || screen === 'deck') {
+        setScreen('home');
+        return true;
+      }
+      if (tab !== 'home') {
+        setTab('home');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [showDeckForm, screen, tab, flashReturnScreen, quizMeta.returnScreen]);
+
   const applyBadgeCheck = useCallback(
     (nextStats: ProfileStats, currentCards: Card[]): ProfileStats => {
       const { newlyUnlocked, nextBadges } = evaluateUnlockedBadges(
@@ -134,9 +227,9 @@ export default function App() {
         currentCards
       );
       if (newlyUnlocked.length > 0) {
-        const names = newlyUnlocked.map((b) => `🏅 ${b.title}`).join(', ');
+        const names = newlyUnlocked.map((b) => b.title).join(', ');
         setTimeout(() => {
-          Alert.alert('Badge Unlocked!', `You earned: ${names}`);
+          Alert.alert('Badge unlocked', names);
         }, 350);
       }
       return { ...nextStats, unlockedBadges: nextBadges };
@@ -150,12 +243,21 @@ export default function App() {
     [cards, selectedDeckId]
   );
   const dueCards = useMemo(() => cards.filter((c) => isCardDue(c)), [cards]);
-  const weakCards = useMemo(
-    () => cards.filter((c) => (c.mastery ?? 0) < 50 || (c.lapses ?? 0) > 0),
+  const weakCardsCount = useMemo(
+    () => cards.filter((c) => (c.mastery ?? 0) < 60 || (c.lapses ?? 0) > 0).length,
     [cards]
   );
+  const filteredDecks = useMemo(() => {
+    const q = deckSearch.trim().toLowerCase();
+    if (!q) return decks;
+    return decks.filter(
+      (d) =>
+        d.title.toLowerCase().includes(q) ||
+        d.language.toLowerCase().includes(q)
+    );
+  }, [decks, deckSearch]);
+
   const levelInfo = useMemo(() => calculateLevel(stats.xp), [stats.xp]);
-  const league = useMemo(() => getLeagueInfo(stats.weeklyXp), [stats.weeklyXp]);
   const dailyGoalPct = Math.min(
     100,
     Math.round((stats.dailyXp / Math.max(1, stats.dailyGoal)) * 100)
@@ -165,13 +267,8 @@ export default function App() {
     [stats.dailyQuests]
   );
 
-  const shareTargetDeck = decks.find((d) => d.id === shareDeckId) ?? null;
-  const shareTargetCards = useMemo(
-    () => (shareDeckId ? cards.filter((c) => c.deckId === shareDeckId) : []),
-    [cards, shareDeckId]
-  );
-
   const openDeck = useCallback((deckId: string) => {
+    hapticSelection();
     setSelectedDeckId(deckId);
     setScreen('deck');
   }, []);
@@ -193,6 +290,7 @@ export default function App() {
   }, [newDeckName, newDeckLanguage, decks.length, openDeck]);
 
   const beginImport = useCallback((mode: 'new' | 'existing') => {
+    hapticSelection();
     setImportInitialMode(mode);
     setScreen('import');
   }, []);
@@ -211,7 +309,6 @@ export default function App() {
       }>;
     }) => {
       let targetId = params.existingDeckId;
-      let createdNew = false;
 
       if (params.mode === 'new') {
         targetId = makeId();
@@ -223,7 +320,6 @@ export default function App() {
           createdAt: 'today',
         };
         setDecks((prev) => [newDeck, ...prev]);
-        createdNew = true;
       }
 
       const newCards: Card[] = params.cardsToAdd.map((item) => ({
@@ -234,6 +330,7 @@ export default function App() {
         translation: item.translation,
         dueAt: 0,
         interval: 0,
+        ease: 2.5,
         streak: 0,
         mastery: 0,
         lapses: 0,
@@ -251,66 +348,82 @@ export default function App() {
       });
       setSelectedDeckId(targetId);
       setScreen('deck');
-
-      Alert.alert(
-        createdNew ? 'New deck created (+15 XP, +10 💎)' : 'Cards added (+15 XP, +10 💎)',
-        `${newCards.length} card${newCards.length === 1 ? '' : 's'} saved and ready to study.`
-      );
     },
     [cards, applyBadgeCheck]
   );
 
   const handleSaveManualCard = useCallback(() => {
     if (!manualTerm.trim() || !manualTranslation.trim()) {
-      Alert.alert('Complete both sides', 'Enter both the term and its translation.');
+      Alert.alert('Complete both sides', 'Enter term and translation.');
       return;
     }
     const newCard: Card = {
       id: makeId(),
       deckId: selectedDeckId,
       term: manualTerm.trim(),
+      pronunciation: manualPronunciation.trim() || undefined,
       translation: manualTranslation.trim(),
       dueAt: 0,
       interval: 0,
+      ease: 2.5,
       streak: 0,
       mastery: 0,
       lapses: 0,
     };
     setCards((prev) => [...prev, newCard]);
     setManualTerm('');
+    setManualPronunciation('');
     setManualTranslation('');
     setScreen('deck');
-  }, [manualTerm, manualTranslation, selectedDeckId]);
+  }, [manualTerm, manualPronunciation, manualTranslation, selectedDeckId]);
 
   const startFlashcards = useCallback(
     (deckId = selectedDeckId) => {
       const deckItems = cards.filter((c) => c.deckId === deckId);
       if (!deckItems.length) {
-        Alert.alert('No cards yet', 'Add cards to this deck before reviewing.');
+        Alert.alert('No cards yet', 'Add cards first.');
         return;
       }
       const due = deckItems.filter((c) => isCardDue(c));
       setSelectedDeckId(deckId);
-      setSessionCards(due.length ? due : deckItems);
+      setFlashReturnScreen('deck');
+      setSessionCards((due.length ? due : deckItems).slice(0, SESSION_CARD_CAP));
       setScreen('flashcards');
     },
     [cards, selectedDeckId]
   );
 
-  const startWeakCardsDrill = useCallback(() => {
-    if (!weakCards.length) {
-      Alert.alert('No weak cards!', 'All your cards are above 50% mastery.');
+  const startReviewAllDue = useCallback(() => {
+    if (!cards.length) {
+      Alert.alert('No cards yet', 'Create or scan a deck first.');
       return;
     }
-    setSessionCards([...weakCards].slice(0, 12));
+    const queue = dueCards.length ? dueCards : cards;
+    setFlashReturnScreen('home');
+    setSessionCards(queue.slice(0, SESSION_CARD_CAP));
+    setScreen('flashcards');
+  }, [cards, dueCards]);
+
+  const startAllDecksWeakQuiz = useCallback(() => {
+    if (cards.length < 2) {
+      Alert.alert('Add more cards', 'Quiz needs at least 2 cards.');
+      return;
+    }
+    const weighted = buildWeightedWeakQuiz(cards, 10);
+    setSessionCards(weighted);
+    setQuizMeta({
+      title: strings.quizAllTitle,
+      subtitle: strings.quizAllSub,
+      returnScreen: 'home',
+    });
     setScreen('quiz');
-  }, [weakCards]);
+  }, [cards, strings.quizAllTitle, strings.quizAllSub]);
 
   const startMatch = useCallback(
     (deckId = selectedDeckId) => {
       const deckItems = cards.filter((c) => c.deckId === deckId);
       if (deckItems.length < 2) {
-        Alert.alert('Need more cards', 'Match Rush requires at least 2 cards in the deck.');
+        Alert.alert('Need 2+ cards', 'Match requires at least 2 cards.');
         return;
       }
       setSelectedDeckId(deckId);
@@ -323,49 +436,103 @@ export default function App() {
     (deckId = selectedDeckId) => {
       const deckItems = cards.filter((c) => c.deckId === deckId);
       if (!deckItems.length) {
-        Alert.alert('No cards yet', 'Add cards to this deck before starting a quiz.');
+        Alert.alert('No cards yet', 'Add cards first.');
         return;
       }
+      const deckObj = decks.find((d) => d.id === deckId);
       setSelectedDeckId(deckId);
-      setSessionCards([...deckItems].sort(() => Math.random() - 0.5));
+      setSessionCards(
+        [...deckItems].sort(() => Math.random() - 0.5).slice(0, SESSION_CARD_CAP)
+      );
+      setQuizMeta({
+        title: deckObj ? deckObj.title : strings.quizMode,
+        subtitle: strings.quizPickSub,
+        returnScreen: 'deck',
+      });
       setScreen('quiz');
     },
-    [cards, selectedDeckId]
+    [cards, decks, selectedDeckId, strings.quizMode, strings.quizPickSub]
   );
 
-  const handleGradeFlashcard = useCallback((cardId: string, remembered: boolean) => {
+  const handleGradeFlashcard = useCallback((cardId: string, grade: RecallGrade) => {
     setCards((prev) =>
-      prev.map((c) => (c.id === cardId ? scheduleCard(c, remembered) : c))
+      prev.map((c) => (c.id === cardId ? scheduleCard(c, grade) : c))
     );
-    setStats((prev) => advanceQuestProgress(prev, 'review_cards', 1, 'increment'));
+    setStats((prev) =>
+      incrementDailyActivity(
+        advanceQuestProgress(prev, 'review_cards', 1, 'increment'),
+        1
+      )
+    );
   }, []);
 
   const handleGameCardResult = useCallback((cardId: string, correct: boolean) => {
     setCards((prev) =>
       prev.map((c) => (c.id === cardId ? boostCardFromGame(c, correct) : c))
     );
+    setStats((prev) => incrementDailyActivity(prev, 1));
   }, []);
 
   const handleQuizFinish = useCallback(
-    (_score: number, xpEarned: number) => {
+    (score: number, xpEarned: number, durationSec: number) => {
+      const accuracy = sessionCards.length
+        ? Math.round((score / sessionCards.length) * 100)
+        : 100;
       setStats((prev) => {
-        const progressed = advanceQuestProgress(
-          awardXp(prev, xpEarned, 5),
+        let next = awardXp(prev, xpEarned, 5);
+        next = advanceQuestProgress(
+          next,
           'review_cards',
           sessionCards.length,
           'increment'
         );
-        return applyBadgeCheck(progressed, cards);
+        next = recordSessionActivity(next, {
+          mode: 'quiz',
+          deckTitle: quizMeta.title,
+          score,
+          accuracy,
+          cardsCount: sessionCards.length,
+          durationSec,
+          xpEarned,
+          skipHeatmapIncrement: true,
+        });
+        return applyBadgeCheck(next, cards);
       });
     },
-    [sessionCards.length, cards, applyBadgeCheck]
+    [sessionCards.length, quizMeta.title, cards, applyBadgeCheck]
   );
 
   const handleFlashcardFinish = useCallback(
-    (_count: number, xpEarned: number) => {
-      setStats((prev) => applyBadgeCheck(awardXp(prev, xpEarned, 5), cards));
+    (rememberedCount: number, xpEarned: number, durationSec: number) => {
+      const accuracy = sessionCards.length
+        ? Math.round((rememberedCount / sessionCards.length) * 100)
+        : 100;
+      setStats((prev) => {
+        let next = awardXp(prev, xpEarned, 5);
+        next = recordSessionActivity(next, {
+          mode: 'flashcards',
+          deckTitle:
+            flashReturnScreen === 'home'
+              ? strings.homeTitle
+              : selectedDeck?.title ?? 'Deck',
+          score: rememberedCount,
+          accuracy,
+          cardsCount: sessionCards.length,
+          durationSec,
+          xpEarned,
+          skipHeatmapIncrement: true,
+        });
+        return applyBadgeCheck(next, cards);
+      });
     },
-    [cards, applyBadgeCheck]
+    [
+      sessionCards.length,
+      flashReturnScreen,
+      selectedDeck?.title,
+      strings.homeTitle,
+      cards,
+      applyBadgeCheck,
+    ]
   );
 
   const handleCompleteMatch = useCallback(
@@ -373,11 +540,15 @@ export default function App() {
       xpEarned: number;
       gemsEarned: number;
       score: number;
+      accuracy: number;
       timeSec: number;
       bestStreak: number;
       pairsMatched: number;
       deckId: string;
     }) => {
+      const deckTitle =
+        decks.find((d) => d.id === result.deckId)?.title ?? 'Deck';
+
       setStats((prev) => {
         let next = awardXp(prev, result.xpEarned, result.gemsEarned);
         next = {
@@ -385,8 +556,27 @@ export default function App() {
           bestMatchCombo: Math.max(next.bestMatchCombo, result.bestStreak),
           totalMatchesCompleted: next.totalMatchesCompleted + 1,
         };
-        next = advanceQuestProgress(next, 'match_pairs', result.pairsMatched, 'increment');
-        next = advanceQuestProgress(next, 'combo_streak', result.bestStreak, 'max');
+        next = advanceQuestProgress(
+          next,
+          'match_pairs',
+          result.pairsMatched,
+          'increment'
+        );
+        next = advanceQuestProgress(
+          next,
+          'combo_streak',
+          result.bestStreak,
+          'max'
+        );
+        next = recordSessionActivity(next, {
+          mode: 'match',
+          deckTitle,
+          score: result.score,
+          accuracy: result.accuracy,
+          cardsCount: result.pairsMatched,
+          durationSec: result.timeSec,
+          xpEarned: result.xpEarned,
+        });
         return applyBadgeCheck(next, cards);
       });
 
@@ -404,30 +594,24 @@ export default function App() {
         })
       );
     },
-    [cards, applyBadgeCheck]
+    [decks, cards, applyBadgeCheck]
+  );
+
+  const handleUpdateCard = useCallback(
+    (
+      cardId: string,
+      patch: { term: string; pronunciation?: string; translation: string }
+    ) => {
+      setCards((prev) =>
+        prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c))
+      );
+    },
+    []
   );
 
   const handleDeleteCard = useCallback((cardId: string) => {
     setCards((prev) => prev.filter((c) => c.id !== cardId));
   }, []);
-
-  const handleImportSharedPayload = useCallback(
-    (payload: SharedDeckPayload) => {
-      const { deck, cards: importedCards } = materializeSharedDeck(
-        payload,
-        decks.length
-      );
-      setDecks((prev) => [deck, ...prev]);
-      setCards((prev) => [...prev, ...importedCards]);
-      setSelectedDeckId(deck.id);
-      setScreen('deck');
-      Alert.alert(
-        'Deck imported',
-        `Added “${deck.title}” with ${importedCards.length} cards.`
-      );
-    },
-    [decks.length]
-  );
 
   const handleClaimQuest = useCallback(
     (questId: string) => {
@@ -441,65 +625,29 @@ export default function App() {
     if (!res.ok) {
       Alert.alert(
         'Need more Gems',
-        `A Streak Freeze costs ${STREAK_FREEZE_COST} Gems. Complete Daily Quests or Match rounds to earn more!`
+        `${STREAK_FREEZE_COST} Gems required.`
       );
       return;
     }
     setStats(res.stats);
-    Alert.alert('Streak Freeze Equipped ❄️', 'Your daily streak is protected if you miss a day.');
   }, [stats]);
 
-  const handleAddPeer = useCallback((peer: GroupPeer) => {
-    setStats((prev) => ({
-      ...prev,
-      groupPeers: [
-        ...prev.groupPeers.filter((p) => p.id !== peer.id),
-        peer,
-      ],
-    }));
+  const handleAuthenticated = useCallback(async (user: AuthUser) => {
+    setAuthUser(user);
+    setHasExistingAccounts(true);
+    const loaded = await loadAppState(user);
+    setDecks(loaded.decks);
+    setCards(loaded.cards);
+    setStats({
+      ...loaded.stats,
+      displayName: user.name,
+      email: user.email,
+    });
+    setSettings(loaded.settings);
+    setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
+    setScreen('home');
+    setTab('home');
   }, []);
-
-  const handleRemovePeer = useCallback((peerId: string) => {
-    setStats((prev) => ({
-      ...prev,
-      groupPeers: prev.groupPeers.filter((p) => p.id !== peerId),
-    }));
-  }, []);
-
-  const handleAuthenticated = useCallback(
-    async (params: {
-      user: AuthUser;
-      aiProvider: AiProvider;
-      aiProxyUrl: string;
-      geminiApiKey: string;
-      openRouterApiKey: string;
-    }) => {
-      setAuthUser(params.user);
-      setHasExistingAccounts(true);
-      const loaded = await loadAppState(params.user);
-      const nextSettings: AppSettings = {
-        ...loaded.settings,
-        aiProvider: params.aiProvider,
-        aiProxyUrl: params.aiProxyUrl || loaded.settings.aiProxyUrl,
-        geminiApiKey: params.geminiApiKey || loaded.settings.geminiApiKey,
-        openRouterApiKey:
-          params.openRouterApiKey || loaded.settings.openRouterApiKey,
-      };
-      setDecks(loaded.decks);
-      setCards(loaded.cards);
-      setStats({
-        ...loaded.stats,
-        displayName: params.user.name,
-        email: params.user.email,
-      });
-      setSettings(nextSettings);
-      setSelectedDeckId(loaded.decks[0]?.id ?? 'medical');
-      setUnlocked(!loaded.stats.invitePin);
-      setScreen('home');
-      setTab('home');
-    },
-    []
-  );
 
   const handleSignOut = useCallback(async () => {
     await signOutUser();
@@ -508,53 +656,55 @@ export default function App() {
     setTab('home');
   }, []);
 
-  if (!hydrated) {
-    return <SafeAreaView style={styles.safe} />;
+  const cycleTheme = useCallback(() => {
+    hapticSelection();
+    setSettings((prev) => {
+      const next: ThemePreference =
+        prev.themePreference === 'dark' ? 'light' : 'dark';
+      return { ...prev, themePreference: next };
+    });
+  }, []);
+
+  if (!fontsLoaded || !hydrated) {
+    return <View style={[styles.safe, { backgroundColor: theme.background }]} />;
   }
 
   if (!authUser) {
     return (
-      <AuthScreen
-        hasExistingAccounts={hasExistingAccounts}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <StatusBar style={theme.mode === 'dark' ? 'light' : 'dark'} />
+        <AuthScreen
+          hasExistingAccounts={hasExistingAccounts}
+          onAuthenticated={handleAuthenticated}
+        />
+      </>
     );
   }
 
-  if (hydrated && stats.invitePin && !unlocked) {
-    return (
-      <PinLockScreen
-        expectedPin={stats.invitePin}
-        displayName={stats.displayName}
-        onUnlock={() => setUnlocked(true)}
-      />
-    );
-  }
+  const statusBarStyle = theme.mode === 'dark' ? 'light' : 'dark';
 
   if (screen === 'deck' && selectedDeck) {
     return (
       <>
+        <StatusBar style={statusBarStyle} />
         <DeckScreen
           deck={selectedDeck}
           cards={selectedDeckCards}
+          themePreference={settings.themePreference}
+          strings={strings}
           onBack={() => setScreen('home')}
           onImportIntoDeck={() => beginImport('existing')}
           onManual={() => {
             setManualTerm('');
+            setManualPronunciation('');
             setManualTranslation('');
             setScreen('manual');
           }}
           onFlashcards={() => startFlashcards(selectedDeck.id)}
           onMatch={() => startMatch(selectedDeck.id)}
           onQuiz={() => startQuiz(selectedDeck.id)}
-          onShare={() => setShareDeckId(selectedDeck.id)}
+          onUpdateCard={handleUpdateCard}
           onDeleteCard={handleDeleteCard}
-        />
-        <ShareDeckModal
-          visible={Boolean(shareDeckId)}
-          deck={shareTargetDeck}
-          cards={shareTargetCards}
-          onClose={() => setShareDeckId(null)}
         />
       </>
     );
@@ -562,183 +712,360 @@ export default function App() {
 
   if (screen === 'import') {
     return (
-      <ImportReportScreen
-        decks={decks}
-        cards={cards}
-        initialDeckId={selectedDeckId}
-        initialMode={importInitialMode}
-        userEmail={authUser?.email}
-        userName={authUser?.name}
-        aiProvider={settings.aiProvider}
-        aiProxyUrl={settings.aiProxyUrl}
-        geminiApiKey={settings.geminiApiKey}
-        openRouterApiKey={settings.openRouterApiKey}
-        onSaveAiConfig={(patch) =>
-          setSettings((prev) => ({ ...prev, ...patch }))
-        }
-        onBack={() => setScreen('home')}
-        onConfirmSave={handleConfirmImport}
-      />
+      <>
+        <StatusBar style={statusBarStyle} />
+        <ImportReportScreen
+          decks={decks}
+          cards={cards}
+          initialDeckId={selectedDeckId}
+          initialMode={importInitialMode}
+          userEmail={authUser.email}
+          userName={authUser.name}
+          aiProvider={settings.aiProvider}
+          aiProxyUrl={settings.aiProxyUrl}
+          geminiApiKey={settings.geminiApiKey}
+          openRouterApiKey={settings.openRouterApiKey}
+          themePreference={settings.themePreference}
+          strings={strings}
+          onBack={() => setScreen('home')}
+          onConfirmSave={handleConfirmImport}
+        />
+      </>
     );
   }
 
   if (screen === 'manual' && selectedDeck) {
     return (
-      <ManualCardScreen
-        deck={selectedDeck}
-        term={manualTerm}
-        translation={manualTranslation}
-        onBack={() => setScreen('deck')}
-        onTerm={setManualTerm}
-        onTranslation={setManualTranslation}
-        onSave={handleSaveManualCard}
-      />
+      <>
+        <StatusBar style={statusBarStyle} />
+        <ManualCardScreen
+          deck={selectedDeck}
+          term={manualTerm}
+          pronunciation={manualPronunciation}
+          translation={manualTranslation}
+          themePreference={settings.themePreference}
+          strings={strings}
+          onBack={() => setScreen('deck')}
+          onTerm={setManualTerm}
+          onPronunciation={setManualPronunciation}
+          onTranslation={setManualTranslation}
+          onSave={handleSaveManualCard}
+        />
+      </>
     );
   }
 
   if (screen === 'flashcards') {
     return (
-      <FlashcardsScreen
-        cards={sessionCards}
-        onGrade={handleGradeFlashcard}
-        onFinish={handleFlashcardFinish}
-        onBack={() => setScreen('deck')}
-      />
+      <>
+        <StatusBar style={statusBarStyle} />
+        <FlashcardsScreen
+          cards={sessionCards}
+          themePreference={settings.themePreference}
+          strings={strings}
+          onGrade={handleGradeFlashcard}
+          onFinish={handleFlashcardFinish}
+          onBack={() => setScreen(flashReturnScreen)}
+        />
+      </>
     );
   }
 
   if (screen === 'match' && selectedDeck) {
     return (
-      <MatchScreen
-        deck={selectedDeck}
-        allDeckCards={selectedDeckCards}
-        soundEnabled={settings.soundEnabled}
-        onToggleSound={() =>
-          setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
-        }
-        onBack={() => setScreen('deck')}
-        onCardResult={handleGameCardResult}
-        onCompleteMatch={handleCompleteMatch}
-      />
+      <>
+        <StatusBar style={statusBarStyle} />
+        <MatchScreen
+          deck={selectedDeck}
+          allDeckCards={selectedDeckCards}
+          soundEnabled={settings.soundEnabled}
+          themePreference={settings.themePreference}
+          strings={strings}
+          onToggleSound={() =>
+            setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
+          }
+          onBack={() => setScreen('deck')}
+          onCardResult={handleGameCardResult}
+          onCompleteMatch={handleCompleteMatch}
+        />
+      </>
     );
   }
 
   if (screen === 'quiz') {
     return (
-      <QuizScreen
-        cards={sessionCards}
-        onCardResult={handleGameCardResult}
-        onFinish={handleQuizFinish}
-        onBack={() => setScreen('home')}
-      />
+      <>
+        <StatusBar style={statusBarStyle} />
+        <QuizScreen
+          cards={sessionCards}
+          distractorPool={cards}
+          quizTitle={quizMeta.title}
+          quizSubtitle={quizMeta.subtitle}
+          themePreference={settings.themePreference}
+          strings={strings}
+          onCardResult={handleGameCardResult}
+          onFinish={handleQuizFinish}
+          onBack={() => setScreen(quizMeta.returnScreen)}
+        />
+      </>
     );
   }
 
   const avatarLetter = (stats.displayName.trim()[0] || 'E').toUpperCase();
+  const navBottomPad = Math.max(spacing.xs, insets.bottom);
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar style="dark" />
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+        },
+      ]}
+    >
+      <StatusBar style={statusBarStyle} />
       <View style={styles.shell}>
         {/* TOP BAR */}
         <View style={styles.topbar}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.kicker}>PRIVATE STUDY SPACE</Text>
-            <Text style={styles.heading}>
+          <View style={styles.grow}>
+            <Text style={[styles.kicker, { color: theme.textMuted }]}>
+              LVL {levelInfo.level} · {stats.xp} XP
+            </Text>
+            <Text style={[styles.heading, { color: theme.text }]}>
               {tab === 'home'
-                ? 'Learn & match.'
+                ? strings.homeTitle
                 : tab === 'study'
-                ? 'Game modes.'
+                ? strings.playTitle
                 : tab === 'quests'
-                ? 'Quests & League.'
-                : 'Settings.'}
+                ? strings.questsTitle
+                : strings.profileTitle}
             </Text>
           </View>
+
           <View style={styles.topStatsRow}>
-            <View style={styles.streakPill}>
-              <Ionicons name="flame" size={15} color={colors.orange} />
-              <Text style={styles.streakText}>{stats.dailyStreak}</Text>
+            <View
+              accessibilityLabel={`${stats.dailyStreak} day streak`}
+              style={[
+                styles.statChip,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="flame" size={16} color={theme.warningIcon} />
+              <Text style={[styles.statChipText, { color: theme.text }]}>
+                {stats.dailyStreak}
+              </Text>
             </View>
-            <View style={styles.gemsPill}>
-              <Ionicons name="diamond" size={13} color="#B87A00" />
-              <Text style={styles.gemsText}>{stats.gems}</Text>
-            </View>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{avatarLetter}</Text>
-            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Toggle dark or light theme"
+              style={[
+                styles.themeBtn,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+              onPress={cycleTheme}
+            >
+              <Ionicons
+                name={theme.mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+                size={18}
+                color={theme.accentText}
+              />
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open profile"
+              style={[styles.avatar, { backgroundColor: theme.accentSoft }]}
+              onPress={() => {
+                hapticSelection();
+                setTab('settings');
+              }}
+            >
+              {stats.avatarImageUrl ? (
+                <Image
+                  source={{ uri: stats.avatarImageUrl }}
+                  style={styles.avatarImg}
+                />
+              ) : (
+                <Text style={[styles.avatarText, { color: theme.accentText }]}>
+                  {avatarLetter}
+                </Text>
+              )}
+            </Pressable>
           </View>
         </View>
 
         {tab === 'home' && (
-          <ScrollView contentContainerStyle={styles.scroll}>
-            {/* DAILY GOAL + LEVEL + LEAGUE PROGRESS */}
-            <View style={styles.heroCard}>
-              <View style={styles.heroTop}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.heroKicker}>
-                    LVL {levelInfo.level} · {league.name.toUpperCase()} LEAGUE
-                  </Text>
-                  <Text style={styles.heroTitle}>{dueCards.length} cards due</Text>
-                  <Text style={styles.heroSub}>
-                    {stats.dailyXp} / {stats.dailyGoal} XP today · {stats.xp} total XP
-                  </Text>
-                </View>
-                <View style={styles.goalRing}>
-                  <Text style={styles.goalRingText}>{dailyGoalPct}%</Text>
-                </View>
-              </View>
-              <View style={styles.dailyBarTrack}>
-                <View style={[styles.dailyBarFill, { width: `${dailyGoalPct}%` }]} />
-              </View>
-            </View>
-
-            {/* SCAN PHOTO -> NEW DECK */}
-            <Pressable
-              style={styles.scanBanner}
-              onPress={() => beginImport('new')}
+          <ScrollView
+            contentContainerStyle={[
+              styles.scroll,
+              { paddingBottom: 88 + navBottomPad },
+            ]}
+            keyboardShouldPersistTaps="handled"
+          >
+            {/* MONKEYTYPE ACTIVITY HEATMAP + DAILY REVIEW FOCUS */}
+            <View
+              style={[
+                styles.focusCard,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
             >
-              <View style={styles.scanBadge}>
-                <Ionicons name="camera" size={22} color={colors.purple} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.scanTitle}>Scan photo into a new deck</Text>
-                <Text style={styles.scanSub}>
-                  AI extracts cards & sends you a report of what will be added and what was skipped before saving.
+              <View style={styles.focusHeaderRow}>
+                <View style={styles.grow}>
+                  <Text style={[styles.focusTitle, { color: theme.text }]}>
+                    {strings.cardsDue(dueCards.length)}
+                  </Text>
+                  <Text style={[styles.focusSub, { color: theme.textMuted }]}>
+                    {strings.dailyGoalLine(stats.dailyXp, stats.dailyGoal)}
+                  </Text>
+                </View>
+                <Text style={[styles.focusPct, { color: theme.accentText }]}>
+                  {dailyGoalPct}%
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color={colors.purple} />
-            </Pressable>
 
-            {/* WEAKEST CARDS DRILL */}
-            {weakCards.length > 0 && (
-              <Pressable style={styles.weakBanner} onPress={startWeakCardsDrill}>
-                <Ionicons name="fitness-outline" size={20} color={colors.orange} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.weakTitle}>
-                    Target Practice · {weakCards.length} weak card{weakCards.length === 1 ? '' : 's'}
-                  </Text>
-                  <Text style={styles.weakSub}>
-                    Drill the terms you missed most to boost mastery & earn XP.
-                  </Text>
-                </View>
-                <Text style={styles.weakCta}>Drill →</Text>
-              </Pressable>
-            )}
-
-            {/* DECKS HEADER */}
-            <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>Your decks ({decks.length})</Text>
-              <View style={styles.headActions}>
-                <Pressable onPress={() => setImportShareOpen(true)}>
-                  <Text style={styles.actionSecondary}>Import code</Text>
-                </Pressable>
-                <Pressable onPress={() => setShowDeckForm(true)}>
-                  <Text style={styles.action}>＋ New deck</Text>
-                </Pressable>
+              <View
+                style={[styles.dailyBarTrack, { backgroundColor: theme.surfaceMuted }]}
+              >
+                <View
+                  style={[
+                    styles.dailyBarFill,
+                    { width: `${dailyGoalPct}%`, backgroundColor: theme.accent },
+                  ]}
+                />
               </View>
+
+              <View style={styles.heatmapWrap}>
+                <ActivityHeatmap
+                  activityByDate={stats.activityByDate ?? {}}
+                  theme={theme}
+                  strings={strings}
+                  weeks={12}
+                  compact
+                  joinedAt={stats.joinedAt}
+                />
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.primaryCta, { backgroundColor: theme.accent }]}
+                onPress={startReviewAllDue}
+              >
+                <Text style={[styles.primaryCtaText, { color: theme.onAccent }]}>
+                  {strings.reviewDueBtn(dueCards.length)}
+                </Text>
+                <Ionicons name="arrow-forward" size={20} color={theme.onAccent} />
+              </Pressable>
             </View>
 
-            {decks.map((deck) => {
+            {/* QUICK ACTIONS: SCAN NOTES + SMART ALL-DECKS QUIZ */}
+            <View style={styles.quickGrid}>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.quickCard,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+                onPress={() => beginImport('new')}
+              >
+                <View
+                  style={[
+                    styles.quickIconBox,
+                    { backgroundColor: theme.accentSoft },
+                  ]}
+                >
+                  <Ionicons
+                    name="scan-outline"
+                    size={22}
+                    color={theme.accentText}
+                  />
+                </View>
+                <Text style={[styles.quickTitle, { color: theme.text }]}>
+                  {strings.scanNotesTitle}
+                </Text>
+                <Text style={[styles.quickSub, { color: theme.textMuted }]}>
+                  {strings.scanNotesSub}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.quickCard,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+                onPress={startAllDecksWeakQuiz}
+              >
+                <View
+                  style={[
+                    styles.quickIconBox,
+                    { backgroundColor: theme.secondarySoft },
+                  ]}
+                >
+                  <Ionicons
+                    name="checkbox-outline"
+                    size={22}
+                    color={theme.secondary}
+                  />
+                </View>
+                <Text style={[styles.quickTitle, { color: theme.text }]}>
+                  {strings.allDecksQuizTitle}
+                </Text>
+                <Text style={[styles.quickSub, { color: theme.textMuted }]}>
+                  {strings.allDecksQuizSub(weakCardsCount)}
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* DECKS HEADER WITH TONAL NEW DECK BUTTON */}
+            <View style={styles.sectionHead}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                {strings.decksSection(decks.length)}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.newDeckPillBtn,
+                  {
+                    backgroundColor: theme.accentSoft,
+                    borderColor: theme.accent,
+                  },
+                ]}
+                onPress={() => setShowDeckForm(true)}
+              >
+                <Ionicons name="add" size={18} color={theme.accentText} />
+                <Text style={[styles.newDeckPillText, { color: theme.accentText }]}>
+                  {strings.newDeckBtn}
+                </Text>
+              </Pressable>
+            </View>
+
+            {decks.length > 3 && (
+              <View
+                style={[
+                  styles.searchBox,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Ionicons
+                  name="search-outline"
+                  size={18}
+                  color={theme.textMuted}
+                />
+                <TextInput
+                  value={deckSearch}
+                  onChangeText={setDeckSearch}
+                  placeholder={strings.searchDecks}
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.searchInput, { color: theme.text }]}
+                />
+              </View>
+            )}
+
+            {filteredDecks.map((deck) => {
               const deckCards = cards.filter((c) => c.deckId === deck.id);
               const deckDue = deckCards.filter((c) => isCardDue(c)).length;
               const mastery = deckCards.length
@@ -751,22 +1078,51 @@ export default function App() {
               return (
                 <Pressable
                   key={deck.id}
+                  accessibilityRole="button"
                   onPress={() => openDeck(deck.id)}
-                  style={styles.deckCard}
+                  style={[
+                    styles.deckCard,
+                    { backgroundColor: theme.surface, borderColor: theme.border },
+                  ]}
                 >
-                  <View style={[styles.deckBadge, { backgroundColor: deck.color }]}>
-                    <Ionicons name="albums-outline" size={21} color={colors.white} />
+                  <View
+                    style={[styles.deckBadge, { backgroundColor: deck.color }]}
+                  >
+                    <Ionicons
+                      name="albums-outline"
+                      size={20}
+                      color="#FFFFFF"
+                    />
                   </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.deckName}>{deck.title}</Text>
-                    <Text style={styles.deckMeta}>
-                      {deck.language} · {deckCards.length} cards · {mastery}% mastered
+                  <View style={styles.grow}>
+                    <Text style={[styles.deckName, { color: theme.text }]}>
+                      {deck.title}
                     </Text>
-                    <Text style={deckDue ? styles.dueText : styles.caughtUpText}>
-                      {deckDue ? `${deckDue} due now` : 'All caught up'}
+                    <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                      {deck.language} · {strings.cardsCount(deckCards.length)} ·{' '}
+                      {strings.masteredPct(mastery)}
                     </Text>
+                    <View style={styles.deckStatusRow}>
+                      <Ionicons
+                        name={deckDue ? 'time-outline' : 'checkmark-circle-outline'}
+                        size={14}
+                        color={deckDue ? theme.warning : theme.success}
+                      />
+                      <Text
+                        style={[
+                          styles.deckStatusText,
+                          { color: deckDue ? theme.warning : theme.success },
+                        ]}
+                      >
+                        {deckDue ? strings.dueNow(deckDue) : strings.caughtUp}
+                      </Text>
+                    </View>
                   </View>
-                  <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+                  <Ionicons
+                    name="chevron-forward"
+                    size={20}
+                    color={theme.textMuted}
+                  />
                 </Pressable>
               );
             })}
@@ -774,57 +1130,127 @@ export default function App() {
         )}
 
         {tab === 'study' && (
-          <ScrollView contentContainerStyle={styles.scroll}>
-            <View style={styles.studyHero}>
-              <View style={styles.studyIconBox}>
-                <Ionicons name="game-controller-outline" size={30} color={colors.purple} />
+          <ScrollView
+            contentContainerStyle={[
+              styles.scroll,
+              { paddingBottom: 88 + navBottomPad },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              style={[
+                styles.allDecksBanner,
+                { backgroundColor: theme.surface, borderColor: theme.accent },
+              ]}
+              onPress={startAllDecksWeakQuiz}
+            >
+              <View
+                style={[styles.quickIconBox, { backgroundColor: theme.accentSoft }]}
+              >
+                <Ionicons
+                  name="checkbox-outline"
+                  size={22}
+                  color={theme.accentText}
+                />
               </View>
-              <Text style={styles.studyTitle}>Play & Master</Text>
-              <Text style={styles.studySub}>
-                Build Combo Fever in Match Madness Waves, race Sprint mode, or schedule cards with Smart Review.
-              </Text>
-            </View>
+              <View style={styles.grow}>
+                <Text style={[styles.deckName, { color: theme.text }]}>
+                  {strings.quizAllTitle}
+                </Text>
+                <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                  {strings.quizAllSub}
+                </Text>
+              </View>
+              <Ionicons
+                name="arrow-forward"
+                size={20}
+                color={theme.accentText}
+              />
+            </Pressable>
 
             {decks.map((deck) => {
               const count = cards.filter((c) => c.deckId === deck.id).length;
               return (
-                <View key={deck.id} style={styles.practiceDeck}>
+                <View
+                  key={deck.id}
+                  style={[
+                    styles.practiceDeck,
+                    { backgroundColor: theme.surface, borderColor: theme.border },
+                  ]}
+                >
                   <View style={styles.practiceHead}>
-                    <View>
-                      <Text style={styles.deckName}>{deck.title}</Text>
-                      <Text style={styles.deckMeta}>
-                        {deck.language} · {count} cards
+                    <View style={styles.grow}>
+                      <Text style={[styles.deckName, { color: theme.text }]}>
+                        {deck.title}
+                      </Text>
+                      <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                        {deck.language} · {strings.cardsCount(count)}
                         {deck.bestMatchScore !== undefined
-                          ? ` · 🏆 ${deck.bestMatchScore} pts`
+                          ? ` · ${deck.bestMatchScore} pts`
                           : ''}
                       </Text>
                     </View>
-                    <Pressable onPress={() => openDeck(deck.id)}>
-                      <Text style={styles.action}>Open</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      style={styles.headerActionBtn}
+                      onPress={() => openDeck(deck.id)}
+                    >
+                      <Ionicons
+                        name="chevron-forward"
+                        size={18}
+                        color={theme.accentText}
+                      />
                     </Pressable>
                   </View>
 
                   <View style={styles.practiceActions}>
                     <Pressable
+                      accessibilityRole="button"
                       onPress={() => startMatch(deck.id)}
-                      style={[styles.miniBtn, styles.miniBtnHot]}
+                      style={[
+                        styles.miniBtn,
+                        { backgroundColor: theme.warningSoft },
+                      ]}
                     >
-                      <Ionicons name="flame" size={14} color={colors.orange} />
-                      <Text style={[styles.miniText, { color: colors.orange }]}>
-                        Match Rush
+                      <Ionicons
+                        name="git-compare-outline"
+                        size={16}
+                        color={theme.warning}
+                      />
+                      <Text style={[styles.miniText, { color: theme.warning }]}>
+                        {strings.matchMode}
                       </Text>
                     </Pressable>
                     <Pressable
+                      accessibilityRole="button"
                       onPress={() => startFlashcards(deck.id)}
-                      style={styles.miniBtn}
+                      style={[
+                        styles.miniBtn,
+                        { backgroundColor: theme.accentSoft },
+                      ]}
                     >
-                      <Text style={styles.miniText}>Review</Text>
+                      <Ionicons
+                        name="albums-outline"
+                        size={16}
+                        color={theme.accentText}
+                      />
+                      <Text style={[styles.miniText, { color: theme.accentText }]}>
+                        {strings.navDecks}
+                      </Text>
                     </Pressable>
                     <Pressable
+                      accessibilityRole="button"
                       onPress={() => startQuiz(deck.id)}
-                      style={[styles.miniBtn, styles.miniBtnDark]}
+                      style={[styles.miniBtn, { backgroundColor: theme.accent }]}
                     >
-                      <Text style={[styles.miniText, { color: colors.white }]}>Quiz</Text>
+                      <Ionicons
+                        name="checkbox-outline"
+                        size={16}
+                        color={theme.onAccent}
+                      />
+                      <Text style={[styles.miniText, { color: theme.onAccent }]}>
+                        {strings.quizMode}
+                      </Text>
                     </Pressable>
                   </View>
                 </View>
@@ -836,20 +1262,23 @@ export default function App() {
         {tab === 'quests' && (
           <QuestsAndLeagueScreen
             stats={stats}
+            strings={strings}
+            themePreference={settings.themePreference}
+            bottomInsetPad={navBottomPad}
             onClaimQuest={handleClaimQuest}
             onBuyFreeze={handleBuyFreeze}
-            onAddPeer={handleAddPeer}
-            onRemovePeer={handleRemovePeer}
           />
         )}
 
         {tab === 'settings' && (
           <SettingsScreen
-            cardCount={cards.length}
+            cards={cards}
             deckCount={decks.length}
             authUser={authUser}
             stats={stats}
             settings={settings}
+            strings={strings}
+            bottomInsetPad={navBottomPad}
             onUpdateStats={(patch) => setStats((prev) => ({ ...prev, ...patch }))}
             onUpdateSettings={(patch) =>
               setSettings((prev) => ({ ...prev, ...patch }))
@@ -857,10 +1286,10 @@ export default function App() {
             onSignOut={handleSignOut}
             onReset={() =>
               Alert.alert(
-                'Reset local data?',
-                'This resets decks, cards, XP, and quests back to starter defaults.',
+                strings.settingsReset,
+                'Restore starter decks and clear stats?',
                 [
-                  { text: 'Cancel', style: 'cancel' },
+                  { text: strings.cancel, style: 'cancel' },
                   {
                     text: 'Reset',
                     style: 'destructive',
@@ -880,34 +1309,67 @@ export default function App() {
 
       {/* CREATE NEW DECK SHEET */}
       {showDeckForm && (
-        <View style={styles.overlay}>
-          <View style={styles.sheet}>
-            <Text style={styles.sheetTitle}>Create a new deck</Text>
-            <Text style={styles.sheetHint}>
-              Pick a title and language for this collection.
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.overlay, { backgroundColor: theme.overlay }]}
+        >
+          <View
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: theme.surface,
+                paddingBottom: spacing.md + insets.bottom,
+              },
+            ]}
+          >
+            <Text style={[styles.sheetTitle, { color: theme.text }]}>
+              {strings.newDeckSheetTitle}
+            </Text>
+            <Text style={[styles.sheetHint, { color: theme.textMuted }]}>
+              {strings.newDeckSheetHint}
             </Text>
             <TextInput
               autoFocus
               value={newDeckName}
               onChangeText={setNewDeckName}
-              placeholder="e.g. Pharmacology"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
+              placeholder={strings.newDeckPlaceholder}
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
             />
             <View style={styles.chipRow}>
               {LANGUAGES.map((lang) => (
                 <Pressable
                   key={lang}
+                  accessibilityRole="button"
                   style={[
                     styles.langChip,
-                    newDeckLanguage === lang && styles.langChipActive,
+                    {
+                      backgroundColor:
+                        newDeckLanguage === lang
+                          ? theme.accentSoft
+                          : theme.background,
+                      borderColor:
+                        newDeckLanguage === lang ? theme.accent : theme.border,
+                    },
                   ]}
                   onPress={() => setNewDeckLanguage(lang)}
                 >
                   <Text
                     style={[
                       styles.langChipText,
-                      newDeckLanguage === lang && styles.langChipTextActive,
+                      {
+                        color:
+                          newDeckLanguage === lang
+                            ? theme.accentText
+                            : theme.textMuted,
+                      },
                     ]}
                   >
                     {lang}
@@ -916,310 +1378,362 @@ export default function App() {
               ))}
             </View>
             <View style={styles.sheetActions}>
-              <Pressable onPress={() => setShowDeckForm(false)}>
-                <Text style={styles.cancel}>Cancel</Text>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.sheetCancelBtn}
+                onPress={() => setShowDeckForm(false)}
+              >
+                <Text style={[styles.cancelText, { color: theme.textMuted }]}>
+                  {strings.cancel}
+                </Text>
               </Pressable>
-              <Pressable onPress={createDeck} style={styles.createBtn}>
-                <Text style={styles.createBtnText}>Create deck</Text>
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.createBtn, { backgroundColor: theme.accent }]}
+                onPress={createDeck}
+              >
+                <Text style={[styles.createBtnText, { color: theme.onAccent }]}>
+                  {strings.createDeck}
+                </Text>
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       )}
 
-      <ImportSharedDeckModal
-        visible={importShareOpen}
-        onClose={() => setImportShareOpen(false)}
-        onImportPayload={handleImportSharedPayload}
-      />
-
-      {/* BOTTOM NAV */}
-      <View style={styles.nav}>
+      {/* BOTTOM NAV WITH SAFE AREA INSETS */}
+      <View
+        style={[
+          styles.nav,
+          {
+            backgroundColor: theme.surface,
+            borderTopColor: theme.border,
+            paddingBottom: navBottomPad,
+          },
+        ]}
+      >
         {(
           [
-            { key: 'home', label: 'Decks', icon: 'albums-outline' },
-            { key: 'study', label: 'Play', icon: 'game-controller-outline' },
+            { key: 'home', label: strings.navDecks, icon: 'albums-outline' },
+            {
+              key: 'study',
+              label: strings.navPlay,
+              icon: 'game-controller-outline',
+            },
             {
               key: 'quests',
-              label: claimableQuestsCount ? `Quests (${claimableQuestsCount})` : 'Quests',
+              label: claimableQuestsCount
+                ? `${strings.navQuests} (${claimableQuestsCount})`
+                : strings.navQuests,
               icon: 'trophy-outline',
             },
-            { key: 'settings', label: 'Settings', icon: 'settings-outline' },
+            { key: 'settings', label: strings.navProfile, icon: 'person-outline' },
           ] as const
-        ).map((item) => (
-          <Pressable
-            key={item.key}
-            style={styles.navItem}
-            onPress={() => setTab(item.key)}
-          >
-            <Ionicons
-              name={item.icon}
-              size={22}
-              color={tab === item.key ? colors.purple : '#A4A1B5'}
-            />
-            <Text
-              style={[
-                styles.navLabel,
-                tab === item.key && { color: colors.purple },
-              ]}
+        ).map((item) => {
+          const active = tab === item.key;
+          return (
+            <Pressable
+              key={item.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={styles.navItem}
+              onPress={() => {
+                hapticSelection();
+                setTab(item.key);
+              }}
             >
-              {item.label}
-            </Text>
-          </Pressable>
-        ))}
+              <Ionicons
+                name={item.icon}
+                size={22}
+                color={active ? theme.accentText : theme.navInactive}
+              />
+              <Text
+                style={[
+                  styles.navLabel,
+                  { color: active ? theme.accentText : theme.navInactive },
+                ]}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
+  safe: { flex: 1 },
   shell: { flex: 1, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  grow: { flex: 1 },
   topbar: {
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 14,
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xs,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  kicker: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.4,
-    marginBottom: 4,
-  },
-  heading: { color: colors.ink, fontSize: 25, fontWeight: '800', letterSpacing: -0.6 },
-  topStatsRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  streakPill: {
+  kicker: { ...typography.caption, letterSpacing: 1 },
+  heading: { ...typography.title, marginTop: 2 },
+  topStatsRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  statChip: {
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.orangePale,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 16,
-  },
-  streakText: { color: colors.orange, fontWeight: '800', fontSize: 13 },
-  gemsPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.goldPale,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 16,
-  },
-  gemsText: { color: '#946800', fontWeight: '800', fontSize: 12 },
-  avatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.purple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: { color: colors.white, fontWeight: '800', fontSize: 15 },
-  scroll: { padding: 20, paddingBottom: 105 },
-  heroCard: {
-    backgroundColor: colors.purple,
-    borderRadius: 24,
-    padding: 20,
-    marginBottom: 14,
-  },
-  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroKicker: { color: '#DBD7FF', fontSize: 10, fontWeight: '800', letterSpacing: 1.3 },
-  heroTitle: { color: colors.white, fontSize: 27, fontWeight: '800', marginTop: 6 },
-  heroSub: { color: '#E3DFFF', fontSize: 12, marginTop: 4 },
-  goalRing: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    borderWidth: 5,
-    borderColor: 'rgba(255,255,255,0.35)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  goalRingText: { color: colors.white, fontWeight: '800', fontSize: 15 },
-  dailyBarTrack: {
-    height: 7,
-    borderRadius: 5,
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    overflow: 'hidden',
-    marginTop: 14,
-  },
-  dailyBarFill: { height: '100%', backgroundColor: colors.gold, borderRadius: 5 },
-  scanBanner: {
-    backgroundColor: colors.pale,
-    borderRadius: 18,
-    padding: 15,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radii.full,
     borderWidth: 1,
-    borderColor: '#DBD5FF',
-    marginBottom: 12,
   },
-  scanBadge: {
+  statChipText: { ...typography.numeric },
+  themeBtn: {
     width: 44,
     height: 44,
-    borderRadius: 14,
-    backgroundColor: colors.white,
+    borderRadius: radii.full,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scanTitle: { color: colors.ink, fontWeight: '800', fontSize: 15 },
-  scanSub: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  weakBanner: {
-    backgroundColor: colors.orangePale,
-    borderRadius: 16,
-    padding: 13,
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImg: { width: '100%', height: '100%' },
+  avatarText: { ...typography.heading },
+  scroll: { padding: spacing.sm },
+  focusCard: {
+    borderRadius: radii.xl,
+    padding: spacing.sm,
+    borderWidth: 1,
+    marginBottom: spacing.sm,
+  },
+  focusHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  focusTitle: { ...typography.heading },
+  focusSub: { ...typography.caption, marginTop: 4 },
+  focusPct: { ...typography.numericLarge },
+  dailyBarTrack: {
+    height: 8,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+    marginTop: spacing.sm,
+  },
+  dailyBarFill: { height: '100%', borderRadius: radii.full },
+  heatmapWrap: {
+    marginTop: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  primaryCta: {
+    minHeight: 48,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 18,
+    justifyContent: 'space-between',
   },
-  weakTitle: { color: colors.ink, fontWeight: '800', fontSize: 13 },
-  weakSub: { color: colors.muted, fontSize: 11, marginTop: 2 },
-  weakCta: { color: colors.orange, fontWeight: '800', fontSize: 13 },
+  primaryCtaText: { ...typography.bodyStrong },
+  quickGrid: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginBottom: spacing.md,
+  },
+  quickCard: {
+    flex: 1,
+    minHeight: 108,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
+    justifyContent: 'space-between',
+  },
+  quickIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
+  },
+  quickTitle: { ...typography.label },
+  quickSub: { ...typography.caption, marginTop: 2 },
   sectionHead: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: spacing.xs,
+    minHeight: 48,
   },
-  sectionTitle: { color: colors.ink, fontSize: 18, fontWeight: '800' },
-  headActions: { flexDirection: 'row', gap: 14, alignItems: 'center' },
-  action: { color: colors.purple, fontWeight: '800', fontSize: 14 },
-  actionSecondary: { color: colors.muted, fontWeight: '700', fontSize: 13 },
-  deckCard: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
-    padding: 15,
+  sectionTitle: { ...typography.heading },
+  newDeckPillBtn: {
+    minHeight: 44,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.full,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 10,
+    gap: 6,
+  },
+  newDeckPillText: { ...typography.label },
+  headerActionBtn: {
+    minHeight: 48,
+    minWidth: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchBox: {
+    minHeight: 48,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.line,
+    paddingHorizontal: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  searchInput: { ...typography.body, flex: 1, minHeight: 48 },
+  deckCard: {
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.xs,
+    borderWidth: 1,
+    minHeight: 72,
   },
   deckBadge: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
+    width: 48,
+    height: 48,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 13,
+    marginRight: spacing.sm,
   },
-  deckName: { color: colors.ink, fontSize: 16, fontWeight: '800' },
-  deckMeta: { color: colors.muted, fontSize: 12, marginTop: 3 },
-  dueText: { color: colors.orange, fontSize: 12, fontWeight: '800', marginTop: 6 },
-  caughtUpText: { color: colors.green, fontSize: 12, fontWeight: '800', marginTop: 6 },
-  studyHero: { alignItems: 'center', paddingVertical: 16, paddingHorizontal: 14 },
-  studyIconBox: {
-    width: 60,
-    height: 60,
-    borderRadius: 20,
-    backgroundColor: colors.pale,
+  deckName: { ...typography.bodyStrong },
+  deckMeta: { ...typography.caption, marginTop: 2 },
+  deckStatusRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
+    gap: 4,
+    marginTop: spacing.xs,
   },
-  studyTitle: { color: colors.ink, fontSize: 22, fontWeight: '800' },
-  studySub: { color: colors.muted, textAlign: 'center', lineHeight: 19, marginTop: 6, fontSize: 13 },
+  deckStatusText: { ...typography.caption },
+  allDecksBanner: {
+    borderRadius: radii.lg,
+    borderWidth: 1.5,
+    padding: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
   practiceDeck: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
+    borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.line,
-    padding: 16,
-    marginBottom: 11,
+    padding: spacing.sm,
+    marginBottom: spacing.xs,
   },
-  practiceHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  practiceActions: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  practiceHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  practiceActions: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
   miniBtn: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
-    gap: 5,
-    backgroundColor: colors.pale,
-    borderRadius: 11,
-    paddingVertical: 11,
+    gap: 6,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  miniBtnHot: { backgroundColor: colors.orangePale },
-  miniBtnDark: { backgroundColor: colors.ink },
-  miniText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
+  miniText: { ...typography.label },
   overlay: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(26,24,48,0.42)',
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.white,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    padding: 24,
-    paddingBottom: 34,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
+    padding: spacing.md,
     maxWidth: 640,
     width: '100%',
     alignSelf: 'center',
   },
-  sheetTitle: { color: colors.ink, fontSize: 22, fontWeight: '800' },
-  sheetHint: { color: colors.muted, marginTop: 6, marginBottom: 14, fontSize: 13 },
+  sheetTitle: { ...typography.title },
+  sheetHint: { ...typography.body, marginTop: spacing.xs, marginBottom: spacing.sm },
   input: {
-    backgroundColor: colors.paper,
+    ...typography.body,
+    minHeight: 48,
     borderWidth: 1,
-    borderColor: colors.line,
-    color: colors.ink,
-    borderRadius: 13,
-    padding: 14,
-    fontSize: 15,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
   },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
   langChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: colors.paper,
+    minHeight: 48,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.full,
     borderWidth: 1,
-    borderColor: colors.line,
+    justifyContent: 'center',
   },
-  langChipActive: { backgroundColor: colors.pale, borderColor: colors.purple },
-  langChipText: { color: colors.muted, fontSize: 12, fontWeight: '700' },
-  langChipTextActive: { color: colors.purple },
+  langChipText: { ...typography.label },
   sheetActions: {
-    marginTop: 20,
+    marginTop: spacing.md,
     flexDirection: 'row',
     justifyContent: 'flex-end',
     alignItems: 'center',
-    gap: 22,
+    gap: spacing.sm,
   },
-  cancel: { color: colors.muted, fontWeight: '700' },
+  sheetCancelBtn: {
+    minHeight: 48,
+    paddingHorizontal: spacing.sm,
+    justifyContent: 'center',
+  },
+  cancelText: { ...typography.label },
   createBtn: {
-    backgroundColor: colors.purple,
-    borderRadius: 12,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
+    minHeight: 48,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    justifyContent: 'center',
   },
-  createBtnText: { color: colors.white, fontWeight: '800' },
+  createBtnText: { ...typography.label },
   nav: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    height: 76,
-    backgroundColor: colors.white,
     borderTopWidth: 1,
-    borderTopColor: colors.line,
     flexDirection: 'row',
     justifyContent: 'space-around',
-    paddingTop: 10,
+    paddingTop: spacing.xs,
   },
-  navItem: { alignItems: 'center', flex: 1 },
-  navLabel: { color: '#A4A1B5', fontSize: 11, fontWeight: '700', marginTop: 3 },
+  navItem: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    flex: 1,
+    minHeight: 48,
+  },
+  navLabel: { ...typography.caption, marginTop: 2 },
 });

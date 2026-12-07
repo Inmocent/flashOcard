@@ -1,162 +1,602 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  PanResponder,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { colors } from '../theme';
-import { Card } from '../types';
+import Animated, {
+  Easing,
+  Extrapolation,
+  interpolate,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { radii, spacing, typography } from '../theme';
+import { Card, ThemePreference } from '../types';
+import { nextIntervalDays, RecallGrade } from '../utils/gamification';
+import {
+  hapticLight,
+  hapticSelection,
+  hapticSuccess,
+  hapticWarning,
+} from '../utils/haptics';
+import { Strings } from '../utils/i18n';
+import { speakTerm, stopSpeaking } from '../utils/speech';
+import { useAppTheme } from '../utils/useAppTheme';
+
+const SWIPE_THRESHOLD = 96;
 
 export function FlashcardsScreen({
   cards,
+  themePreference,
+  strings,
   onGrade,
   onFinish,
   onBack,
 }: {
   cards: Card[];
-  onGrade: (cardId: string, remembered: boolean) => void;
-  onFinish: (rememberedCount: number, xpEarned: number) => void;
+  themePreference: ThemePreference;
+  strings: Strings;
+  onGrade: (cardId: string, grade: RecallGrade) => void;
+  onFinish: (rememberedCount: number, xpEarned: number, durationSec: number) => void;
   onBack: () => void;
 }) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
+
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
+  const [reversed, setReversed] = useState(false);
   const [rememberedCount, setRememberedCount] = useState(0);
   const [done, setDone] = useState(false);
+  const [startedAt] = useState(() => Date.now());
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const flipProgress = useSharedValue(0);
+  const dragX = useSharedValue(0);
+  const progressBar = useSharedValue(0);
 
   const card = cards[index];
-  const progressPct = cards.length
-    ? Math.round(((done ? cards.length : index) / cards.length) * 100)
+  const progressRatio = cards.length
+    ? (done ? cards.length : index) / cards.length
     : 0;
 
-  function handleGrade(remembered: boolean) {
-    if (!card) return;
-    onGrade(card.id, remembered);
-    const nextRemembered = rememberedCount + (remembered ? 1 : 0);
+  useEffect(() => {
+    progressBar.value = reducedMotion
+      ? progressRatio
+      : withTiming(progressRatio, { duration: 280 });
+  }, [progressRatio, progressBar, reducedMotion]);
+
+  useEffect(() => () => stopSpeaking(), []);
+
+  function flipCard(nextRevealed?: boolean) {
+    const target = nextRevealed ?? !revealed;
+    setRevealed(target);
+    hapticLight();
+    flipProgress.value = reducedMotion
+      ? target
+        ? 180
+        : 0
+      : withTiming(target ? 180 : 0, {
+          duration: 480,
+          easing: Easing.inOut(Easing.cubic),
+        });
+  }
+
+  function commitGrade(grade: RecallGrade) {
+    if (!card || done) return;
+    if (grade === 'again') hapticWarning();
+    else hapticSuccess();
+
+    onGrade(card.id, grade);
+    const nextRemembered = rememberedCount + (grade === 'again' ? 0 : 1);
     setRememberedCount(nextRemembered);
 
     if (index === cards.length - 1) {
       const xpEarned = nextRemembered * 10 + 10;
+      const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      setElapsedSec(dur);
       setDone(true);
-      onFinish(nextRemembered, xpEarned);
+      onFinish(nextRemembered, xpEarned, dur);
       return;
     }
+
     setIndex((i) => i + 1);
     setRevealed(false);
+    flipProgress.value = 0;
+    dragX.value = 0;
   }
+
+  const commitRef = useRef(commitGrade);
+  commitRef.current = commitGrade;
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gs) =>
+          Math.abs(gs.dx) > 14 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.4,
+        onPanResponderMove: (_evt, gs) => {
+          dragX.value = gs.dx;
+        },
+        onPanResponderRelease: (_evt, gs) => {
+          if (gs.dx > SWIPE_THRESHOLD) {
+            dragX.value = reducedMotion
+              ? 0
+              : withTiming(340, { duration: 160 });
+            setTimeout(() => commitRef.current('good'), 120);
+          } else if (gs.dx < -SWIPE_THRESHOLD) {
+            dragX.value = reducedMotion
+              ? 0
+              : withTiming(-340, { duration: 160 });
+            setTimeout(() => commitRef.current('again'), 120);
+          } else {
+            dragX.value = reducedMotion ? 0 : withSpring(0);
+          }
+        },
+        onPanResponderTerminate: () => {
+          dragX.value = reducedMotion ? 0 : withSpring(0);
+        },
+      }),
+    [dragX, reducedMotion]
+  );
+
+  const frontStyle = useAnimatedStyle(() => {
+    const rotateY = interpolate(flipProgress.value, [0, 180], [0, 180]);
+    const scale = interpolate(flipProgress.value, [0, 90, 180], [1, 0.96, 1]);
+    const tilt = interpolate(
+      dragX.value,
+      [-200, 0, 200],
+      [-7, 0, 7],
+      Extrapolation.CLAMP
+    );
+    return {
+      transform: [
+        { perspective: 1200 },
+        { translateX: dragX.value },
+        { rotateZ: `${tilt}deg` },
+        { scale },
+        { rotateY: `${rotateY}deg` },
+      ],
+      opacity: flipProgress.value < 90 ? 1 : 0,
+      zIndex: flipProgress.value < 90 ? 2 : 1,
+    };
+  });
+
+  const backStyle = useAnimatedStyle(() => {
+    const rotateY = interpolate(flipProgress.value, [0, 180], [180, 360]);
+    const scale = interpolate(flipProgress.value, [0, 90, 180], [1, 0.96, 1]);
+    const tilt = interpolate(
+      dragX.value,
+      [-200, 0, 200],
+      [-7, 0, 7],
+      Extrapolation.CLAMP
+    );
+    return {
+      transform: [
+        { perspective: 1200 },
+        { translateX: dragX.value },
+        { rotateZ: `${tilt}deg` },
+        { scale },
+        { rotateY: `${rotateY}deg` },
+      ],
+      opacity: flipProgress.value >= 90 ? 1 : 0,
+      zIndex: flipProgress.value >= 90 ? 2 : 1,
+    };
+  });
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${Math.round(progressBar.value * 100)}%`,
+  }));
 
   if (done) {
     const xpEarned = rememberedCount * 10 + 10;
+    const accuracy = cards.length
+      ? Math.round((rememberedCount / cards.length) * 100)
+      : 100;
+
     return (
-      <SafeAreaView style={styles.safe}>
+      <View
+        style={[
+          styles.safe,
+          {
+            backgroundColor: theme.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <View style={styles.summaryCenter}>
-          <View style={styles.summaryCard}>
-            <View style={styles.iconCircle}>
-              <Ionicons name="checkmark-done" size={38} color={colors.green} />
+          <View
+            style={[
+              styles.summaryCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View
+              style={[styles.iconCircle, { backgroundColor: theme.successSoft }]}
+            >
+              <Ionicons name="checkmark-done" size={32} color={theme.success} />
             </View>
-            <Text style={styles.summaryTitle}>Review Complete!</Text>
-            <Text style={styles.summarySub}>
-              You recalled {rememberedCount} of {cards.length} cards.
+            <Text style={[styles.summaryTitle, { color: theme.text }]}>
+              {strings.reviewDone}
             </Text>
-            <View style={styles.xpBadge}>
-              <Ionicons name="flash" size={18} color={colors.purple} />
-              <Text style={styles.xpBadgeText}>+{xpEarned} XP</Text>
+            <Text style={[styles.summarySub, { color: theme.textMuted }]}>
+              {rememberedCount} / {cards.length}
+            </Text>
+
+            <View style={styles.summaryMetricsRow}>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.accentText }]}>
+                  +{xpEarned}
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  XP earned
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.success }]}>
+                  {accuracy}%
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  Accuracy
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.text }]}>
+                  {elapsedSec}s
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  Time
+                </Text>
+              </View>
             </View>
-            <Pressable style={styles.doneBtn} onPress={onBack}>
-              <Text style={styles.doneBtnText}>Continue</Text>
+
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.doneBtn, { backgroundColor: theme.accent }]}
+              onPress={onBack}
+            >
+              <Text style={[styles.doneBtnText, { color: theme.onAccent }]}>
+                {strings.backToDeck}
+              </Text>
             </Pressable>
           </View>
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (!card) return null;
 
+  const frontText = reversed ? card.translation : card.term;
+  const backText = reversed ? card.term : card.translation;
+  const frontLabel = reversed ? 'TRANSLATION' : 'TERM';
+  const backLabel = reversed ? 'TERM' : 'TRANSLATION';
+
   return (
-    <SafeAreaView style={styles.safe}>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
       <View style={styles.container}>
         <View style={styles.topBar}>
-          <Pressable onPress={onBack}>
-            <Text style={styles.back}>‹  Leave</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Leave flashcard session"
+            style={styles.topBtn}
+            onPress={onBack}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.accentText} />
+            <Text style={[styles.backText, { color: theme.accentText }]}>
+              {strings.flashLeave}
+            </Text>
           </Pressable>
-          <Text style={styles.counter}>
-            {index + 1} / {cards.length} · Smart Review
+
+          <Text style={[styles.counter, { color: theme.textMuted }]}>
+            {index + 1} / {cards.length}
           </Text>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Switch study direction"
+            style={[
+              styles.dirBtn,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+              },
+            ]}
+            onPress={() => {
+              hapticSelection();
+              setReversed((r) => !r);
+              flipCard(false);
+            }}
+          >
+            <Ionicons name="swap-horizontal" size={16} color={theme.accentText} />
+            <Text style={[styles.dirBtnText, { color: theme.accentText }]}>
+              {reversed ? strings.flashBackToFront : strings.flashFrontToBack}
+            </Text>
+          </Pressable>
         </View>
 
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+        <View style={[styles.progressTrack, { backgroundColor: theme.border }]}>
+          <Animated.View
+            style={[
+              styles.progressFill,
+              { backgroundColor: theme.accent },
+              progressFillStyle,
+            ]}
+          />
         </View>
 
-        <Pressable onPress={() => setRevealed(true)} style={styles.flashCard}>
-          <Text style={styles.cardLabel}>TERM</Text>
-          <Text style={styles.flashTerm}>{card.term}</Text>
-          {card.pronunciation ? (
-            <Text style={styles.flashPronunciation}>{card.pronunciation}</Text>
-          ) : null}
-          {revealed ? (
-            <>
-              <View style={styles.divider} />
-              <Text style={styles.cardLabel}>TRANSLATION</Text>
-              <Text style={styles.flashTranslation}>{card.translation}</Text>
-            </>
-          ) : (
-            <Text style={styles.tapHint}>Tap to reveal answer</Text>
-          )}
-        </Pressable>
+        <View style={styles.deckStage} {...panResponder.panHandlers}>
+          {/* FRONT FACE */}
+          <Animated.View
+            style={[
+              styles.flashCard,
+              styles.cardFaceAbsolute,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+              },
+              frontStyle,
+            ]}
+            pointerEvents={revealed ? 'none' : 'auto'}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Flashcard front: ${frontText}. Tap to flip`}
+              style={styles.cardInnerTap}
+              onPress={() => flipCard(true)}
+            >
+              <View style={styles.cardTopRow}>
+                <Text style={[styles.cardLabel, { color: theme.textMuted }]}>
+                  {frontLabel}
+                </Text>
+                {!reversed && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Pronounce term"
+                    style={[
+                      styles.speakBtn,
+                      { backgroundColor: theme.accentSoft },
+                    ]}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      hapticSelection();
+                      speakTerm(card.term, 'English');
+                    }}
+                  >
+                    <Ionicons
+                      name="volume-high"
+                      size={20}
+                      color={theme.accentText}
+                    />
+                  </Pressable>
+                )}
+              </View>
 
-        {revealed ? (
-          <View style={styles.gradeRow}>
-            <Pressable
-              style={styles.againButton}
-              onPress={() => handleGrade(false)}
-            >
-              <Text style={styles.gradeTitle}>Again</Text>
-              <Text style={styles.gradeSub}>In 10 min</Text>
-            </Pressable>
-            <Pressable
-              style={styles.knowButton}
-              onPress={() => handleGrade(true)}
-            >
-              <Text style={styles.gradeTitle}>Got it</Text>
-              <Text style={styles.gradeSub}>
-                {card.interval ? `In ${card.interval * 2} days` : 'Tomorrow'}
+              <View style={styles.cardBodyCenter}>
+                <Text style={[styles.flashTerm, { color: theme.text }]}>
+                  {frontText}
+                </Text>
+                {!reversed && card.pronunciation ? (
+                  <Text
+                    style={[styles.flashPronunciation, { color: theme.accentText }]}
+                  >
+                    {card.pronunciation}
+                  </Text>
+                ) : null}
+              </View>
+
+              <Text style={[styles.tapHint, { color: theme.accentText }]}>
+                {strings.tapToFlip}
               </Text>
             </Pressable>
-          </View>
-        ) : (
-          <Text style={styles.centerHint}>Try to recall before flipping.</Text>
-        )}
+          </Animated.View>
+
+          {/* BACK FACE */}
+          <Animated.View
+            style={[
+              styles.flashCard,
+              styles.cardFaceAbsolute,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.accent,
+              },
+              backStyle,
+            ]}
+            pointerEvents={revealed ? 'auto' : 'none'}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Flashcard back: ${backText}. Tap to flip`}
+              style={styles.cardInnerTap}
+              onPress={() => flipCard(false)}
+            >
+              <View style={styles.cardTopRow}>
+                <Text style={[styles.cardLabel, { color: theme.textMuted }]}>
+                  {backLabel}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Pronounce English word"
+                  style={[styles.speakBtn, { backgroundColor: theme.accentSoft }]}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    hapticSelection();
+                    speakTerm(card.term, 'English');
+                  }}
+                >
+                  <Ionicons
+                    name="volume-high"
+                    size={20}
+                    color={theme.accentText}
+                  />
+                </Pressable>
+              </View>
+
+              <View style={styles.cardBodyCenter}>
+                <Text style={[styles.flashTranslation, { color: theme.text }]}>
+                  {backText}
+                </Text>
+                <View
+                  style={[styles.divider, { backgroundColor: theme.border }]}
+                />
+                <Text style={[styles.cardContextTerm, { color: theme.textMuted }]}>
+                  {frontText}
+                </Text>
+              </View>
+
+              <Text style={[styles.tapHint, { color: theme.textMuted }]}>
+                {strings.swipeHint}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        </View>
+
+        <View style={styles.gradeRow}>
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.gradeBtn,
+              {
+                backgroundColor: theme.dangerSoft,
+                borderColor: theme.danger,
+              },
+            ]}
+            onPress={() => commitGrade('again')}
+          >
+            <View style={styles.gradeCenter}>
+              <Text style={[styles.gradeTitle, { color: theme.danger }]}>
+                {strings.again}
+              </Text>
+              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
+                10m
+              </Text>
+            </View>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.gradeBtn,
+              {
+                backgroundColor: theme.warningSoft,
+                borderColor: theme.warning,
+              },
+            ]}
+            onPress={() => commitGrade('hard')}
+          >
+            <View style={styles.gradeCenter}>
+              <Text style={[styles.gradeTitle, { color: theme.warning }]}>
+                {strings.hard}
+              </Text>
+              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
+                {nextIntervalDays(card, 'hard')}d
+              </Text>
+            </View>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.gradeBtn,
+              {
+                backgroundColor: theme.successSoft,
+                borderColor: theme.success,
+              },
+            ]}
+            onPress={() => commitGrade('good')}
+          >
+            <View style={styles.gradeCenter}>
+              <Text style={[styles.gradeTitle, { color: theme.success }]}>
+                {strings.good}
+              </Text>
+              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
+                {nextIntervalDays(card, 'good')}d
+              </Text>
+            </View>
+          </Pressable>
+        </View>
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
-function buildOptions(cards: Card[], index: number): string[] {
-  const answer = cards[index]?.translation ?? '';
-  const distractors = cards
-    .filter((item) => item.translation !== answer)
-    .sort(() => Math.random() - 0.5)
-    .slice(0, 3)
-    .map((item) => item.translation);
+function buildOptions(
+  sessionCards: Card[],
+  poolCards: Card[],
+  index: number
+): string[] {
+  const answer = sessionCards[index]?.translation ?? '';
+  const sourcePool = poolCards.length >= 4 ? poolCards : sessionCards;
+  const seen = new Set<string>([answer]);
+  const distractors: string[] = [];
+
+  for (const item of [...sourcePool].sort(() => Math.random() - 0.5)) {
+    if (!seen.has(item.translation)) {
+      seen.add(item.translation);
+      distractors.push(item.translation);
+      if (distractors.length === 3) break;
+    }
+  }
   return [answer, ...distractors].sort(() => Math.random() - 0.5);
 }
 
 export function QuizScreen({
   cards,
+  distractorPool,
+  quizTitle = 'Quick Quiz',
+  quizSubtitle,
+  themePreference,
+  strings,
   onCardResult,
   onFinish,
   onBack,
 }: {
   cards: Card[];
+  distractorPool?: Card[];
+  quizTitle?: string;
+  quizSubtitle?: string;
+  themePreference: ThemePreference;
+  strings: Strings;
   onCardResult: (cardId: string, correct: boolean) => void;
-  onFinish: (score: number, xpEarned: number) => void;
+  onFinish: (score: number, xpEarned: number, durationSec: number) => void;
   onBack: () => void;
 }) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
+
   const [index, setIndex] = useState(0);
   const [score, setScore] = useState(0);
   const [feedback, setFeedback] = useState<{
@@ -164,252 +604,576 @@ export function QuizScreen({
     correct: string;
   } | null>(null);
   const [done, setDone] = useState(false);
+  const [startedAt] = useState(() => Date.now());
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progressBar = useSharedValue(0);
 
-  const options = useMemo(() => buildOptions(cards, index), [cards, index]);
+  const options = useMemo(
+    () => buildOptions(cards, distractorPool ?? cards, index),
+    [cards, distractorPool, index]
+  );
   const card = cards[index];
-  const progressPct = cards.length
-    ? Math.round(((done ? cards.length : index) / cards.length) * 100)
+  const progressRatio = cards.length
+    ? (done ? cards.length : index) / cards.length
     : 0;
 
-  function answer(value: string) {
-    if (!card || feedback) return;
-    const isCorrect = value === card.translation;
-    setFeedback({ selected: value, correct: card.translation });
-    onCardResult(card.id, isCorrect);
-    if (isCorrect) setScore((s) => s + 1);
-  }
+  useEffect(() => {
+    progressBar.value = reducedMotion
+      ? progressRatio
+      : withTiming(progressRatio, { duration: 250 });
+  }, [progressRatio, progressBar, reducedMotion]);
 
-  function nextQuestion() {
+  useEffect(
+    () => () => {
+      if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+      stopSpeaking();
+    },
+    []
+  );
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${Math.round(progressBar.value * 100)}%`,
+  }));
+
+  function advanceFromQuestion(wasCorrect: boolean) {
+    const nextScore = score + (wasCorrect ? 1 : 0);
     if (index === cards.length - 1) {
-      const xpEarned = score * 12 + 10;
+      const xpEarned = nextScore * 12 + 10;
+      const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      setElapsedSec(dur);
       setDone(true);
-      onFinish(score, xpEarned);
+      onFinish(nextScore, xpEarned, dur);
       return;
     }
     setIndex((i) => i + 1);
     setFeedback(null);
   }
 
+  function answer(value: string) {
+    if (!card || feedback) return;
+    const isCorrect = value === card.translation;
+    setFeedback({ selected: value, correct: card.translation });
+    onCardResult(card.id, isCorrect);
+
+    if (isCorrect) {
+      hapticSuccess();
+      setScore((s) => s + 1);
+      // Auto-advance smoothly after 650ms on correct answers.
+      advanceTimerRef.current = setTimeout(() => {
+        advanceFromQuestion(true);
+      }, 650);
+    } else {
+      hapticWarning();
+    }
+  }
+
   if (done) {
     const xpEarned = score * 12 + 10;
     const accuracy = cards.length ? Math.round((score / cards.length) * 100) : 0;
+
     return (
-      <SafeAreaView style={styles.safe}>
+      <View
+        style={[
+          styles.safe,
+          {
+            backgroundColor: theme.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <View style={styles.summaryCenter}>
-          <View style={styles.summaryCard}>
-            <View style={styles.iconCircle}>
-              <Ionicons name="ribbon" size={38} color={colors.purple} />
+          <View
+            style={[
+              styles.summaryCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View
+              style={[styles.iconCircle, { backgroundColor: theme.accentSoft }]}
+            >
+              <Ionicons name="ribbon" size={32} color={theme.accentText} />
             </View>
-            <Text style={styles.summaryTitle}>Quiz Complete!</Text>
-            <Text style={styles.summarySub}>
-              {score} / {cards.length} correct ({accuracy}%)
+            <Text style={[styles.summaryTitle, { color: theme.text }]}>
+              {quizTitle} complete
             </Text>
-            <View style={styles.xpBadge}>
-              <Ionicons name="flash" size={18} color={colors.purple} />
-              <Text style={styles.xpBadgeText}>+{xpEarned} XP</Text>
+            <Text style={[styles.summarySub, { color: theme.textMuted }]}>
+              {score} of {cards.length} correct
+            </Text>
+
+            <View style={styles.summaryMetricsRow}>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.accentText }]}>
+                  +{xpEarned}
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  XP earned
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.success }]}>
+                  {accuracy}%
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  Accuracy
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.summaryMetricBox,
+                  { backgroundColor: theme.surfaceMuted },
+                ]}
+              >
+                <Text style={[styles.summaryMetricNum, { color: theme.text }]}>
+                  {elapsedSec}s
+                </Text>
+                <Text style={[styles.summaryMetricLabel, { color: theme.textMuted }]}>
+                  Time
+                </Text>
+              </View>
             </View>
-            <Pressable style={styles.doneBtn} onPress={onBack}>
-              <Text style={styles.doneBtnText}>Back to Deck</Text>
+
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.doneBtn, { backgroundColor: theme.accent }]}
+              onPress={onBack}
+            >
+              <Text style={[styles.doneBtnText, { color: theme.onAccent }]}>
+                {strings.backToDeck}
+              </Text>
             </Pressable>
           </View>
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (!card) return null;
   const answered = Boolean(feedback);
   const isRight = feedback?.selected === feedback?.correct;
+  const lapses = card.lapses ?? 0;
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.scroll}>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.topBar}>
-          <Pressable onPress={onBack}>
-            <Text style={styles.back}>‹  Quit</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.topBtn}
+            onPress={onBack}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.accentText} />
+            <Text style={[styles.backText, { color: theme.accentText }]}>
+              {strings.quizQuit}
+            </Text>
           </Pressable>
-          <Text style={styles.counter}>
-            {index + 1} / {cards.length} · {score} correct
+          <Text style={[styles.counter, { color: theme.textMuted }]}>
+            {index + 1} / {cards.length} · {score} pts
           </Text>
         </View>
 
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
-        </View>
-
-        <Text style={styles.kicker}>QUICK QUIZ</Text>
-        <Text style={styles.quizHeading}>Pick the matching translation.</Text>
-
-        <View style={styles.quizPrompt}>
-          <Text style={styles.flashTerm}>{card.term}</Text>
-        </View>
-
-        {options.map((option) => (
-          <Pressable
-            key={option}
-            disabled={answered}
-            onPress={() => answer(option)}
+        <View style={[styles.progressTrack, { backgroundColor: theme.border }]}>
+          <Animated.View
             style={[
-              styles.answer,
-              answered && option === feedback?.correct && styles.correctAnswer,
-              answered &&
-                option === feedback?.selected &&
-                !isRight &&
-                styles.wrongAnswer,
+              styles.progressFill,
+              { backgroundColor: theme.accent },
+              progressFillStyle,
+            ]}
+          />
+        </View>
+
+        <Text style={[styles.kicker, { color: theme.textMuted }]}>
+          {quizTitle.toUpperCase()}
+        </Text>
+        <Text style={[styles.quizHeading, { color: theme.text }]}>
+          {quizSubtitle || 'Pick the matching translation.'}
+        </Text>
+
+        <View
+          style={[
+            styles.quizPrompt,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.quizPromptHeader}>
+            {lapses > 0 ? (
+              <View
+                style={[styles.lapseBadge, { backgroundColor: theme.warningSoft }]}
+              >
+                <Ionicons name="alert-circle" size={14} color={theme.warning} />
+                <Text style={[styles.lapseText, { color: theme.warning }]}>
+                  Missed {lapses}x
+                </Text>
+              </View>
+            ) : (
+              <View />
+            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Pronounce term"
+              style={[styles.speakBtn, { backgroundColor: theme.accentSoft }]}
+              onPress={() => {
+                hapticSelection();
+                speakTerm(card.term, 'English');
+              }}
+            >
+              <Ionicons name="volume-high" size={20} color={theme.accentText} />
+            </Pressable>
+          </View>
+
+          <Text style={[styles.flashTerm, { color: theme.text }]}>
+            {card.term}
+          </Text>
+          {card.pronunciation ? (
+            <Text
+              style={[styles.flashPronunciation, { color: theme.accentText }]}
+            >
+              {card.pronunciation}
+            </Text>
+          ) : null}
+        </View>
+
+        {options.map((option) => {
+          const isCorrectChoice = answered && option === feedback?.correct;
+          const isWrongChoice =
+            answered && option === feedback?.selected && !isRight;
+
+          return (
+            <Pressable
+              key={option}
+              accessibilityRole="button"
+              disabled={answered}
+              onPress={() => answer(option)}
+              style={[
+                styles.answer,
+                {
+                  backgroundColor: isCorrectChoice
+                    ? theme.successSoft
+                    : isWrongChoice
+                    ? theme.dangerSoft
+                    : theme.surface,
+                  borderColor: isCorrectChoice
+                    ? theme.success
+                    : isWrongChoice
+                    ? theme.danger
+                    : theme.border,
+                },
+              ]}
+            >
+              <Text style={[styles.answerText, { color: theme.text }]}>
+                {option}
+              </Text>
+              {(isCorrectChoice || isWrongChoice) && (
+                <Ionicons
+                  name={isCorrectChoice ? 'checkmark-circle' : 'close-circle'}
+                  size={20}
+                  color={isCorrectChoice ? theme.success : theme.danger}
+                />
+              )}
+            </Pressable>
+          );
+        })}
+
+        {feedback && !isRight && (
+          <View
+            style={[
+              styles.feedbackBox,
+              { backgroundColor: theme.surface, borderColor: theme.danger },
             ]}
           >
-            <Text style={styles.answerText}>{option}</Text>
-            <Ionicons
-              name={
-                answered && option === feedback?.correct
-                  ? 'checkmark-circle'
-                  : answered && option === feedback?.selected
-                  ? 'close-circle'
-                  : 'chevron-forward'
-              }
-              size={20}
-              color={
-                answered && option === feedback?.correct
-                  ? colors.green
-                  : answered && option === feedback?.selected
-                  ? colors.red
-                  : '#AAA8B8'
-              }
-            />
-          </Pressable>
-        ))}
-
-        {feedback && (
-          <View style={styles.feedbackBox}>
-            <Ionicons
-              name={isRight ? 'checkmark-circle-outline' : 'information-circle-outline'}
-              size={22}
-              color={isRight ? colors.green : colors.orange}
-            />
-            <Text style={styles.feedbackText}>
-              {isRight
-                ? 'Correct! +12 XP'
-                : `Correct answer: “${feedback.correct}”`}
-            </Text>
-            <Pressable style={styles.feedbackButton} onPress={nextQuestion}>
-              <Text style={styles.feedbackButtonText}>
-                {index === cards.length - 1 ? 'See Results' : 'Continue'}
+            <View style={styles.feedbackRow}>
+              <Ionicons
+                name="information-circle-outline"
+                size={20}
+                color={theme.danger}
+              />
+              <Text style={[styles.feedbackText, { color: theme.text }]}>
+                Correct answer: “{feedback.correct}”
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.feedbackButton, { backgroundColor: theme.accent }]}
+              onPress={() => advanceFromQuestion(false)}
+            >
+              <Text style={[styles.feedbackButtonText, { color: theme.onAccent }]}>
+                {index === cards.length - 1 ? strings.quizResults : strings.quizContinue}
               </Text>
             </Pressable>
           </View>
         )}
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
-  container: { flex: 1, padding: 20, maxWidth: 640, width: '100%', alignSelf: 'center' },
-  scroll: { padding: 20, paddingBottom: 40, maxWidth: 640, width: '100%', alignSelf: 'center' },
-  topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  back: { color: colors.purple, fontWeight: '800', fontSize: 15 },
-  counter: { color: colors.muted, fontSize: 13, fontWeight: '700' },
-  progressTrack: { height: 8, borderRadius: 5, backgroundColor: colors.line, overflow: 'hidden', marginBottom: 20 },
-  progressFill: { height: '100%', backgroundColor: colors.purple, borderRadius: 5 },
-  flashCard: {
+  safe: { flex: 1 },
+  container: {
+    flex: 1,
+    padding: spacing.sm,
+    maxWidth: 640,
     width: '100%',
-    minHeight: 290,
-    backgroundColor: colors.white,
-    borderRadius: 24,
-    padding: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.line,
+    alignSelf: 'center',
   },
-  cardLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
-  flashTerm: { color: colors.ink, fontSize: 30, fontWeight: '800', textAlign: 'center', marginTop: 10 },
-  flashPronunciation: { color: colors.purple, fontSize: 15, fontWeight: '600', textAlign: 'center', marginTop: 6 },
-  tapHint: { color: colors.purple, fontWeight: '700', marginTop: 36 },
-  divider: { width: 60, height: 2, backgroundColor: colors.line, marginVertical: 22 },
-  flashTranslation: { color: colors.purple, fontWeight: '800', fontSize: 24, textAlign: 'center', marginTop: 10 },
-  centerHint: { color: colors.muted, textAlign: 'center', marginTop: 22 },
-  gradeRow: { flexDirection: 'row', gap: 10, marginTop: 18 },
-  againButton: { flex: 1, backgroundColor: colors.orangePale, borderRadius: 15, padding: 15, alignItems: 'center' },
-  knowButton: { flex: 1, backgroundColor: colors.greenPale, borderRadius: 15, padding: 15, alignItems: 'center' },
-  gradeTitle: { color: colors.ink, fontWeight: '800', fontSize: 15 },
-  gradeSub: { color: colors.muted, fontSize: 12, marginTop: 3 },
-  kicker: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
-  quizHeading: { color: colors.ink, fontSize: 22, fontWeight: '800', marginTop: 4 },
-  quizPrompt: {
-    backgroundColor: colors.white,
-    borderRadius: 20,
-    padding: 30,
-    alignItems: 'center',
-    marginVertical: 20,
-    borderWidth: 1,
-    borderColor: colors.line,
+  scroll: {
+    padding: spacing.sm,
+    paddingBottom: spacing.xxl,
+    maxWidth: 640,
+    width: '100%',
+    alignSelf: 'center',
   },
-  answer: {
-    backgroundColor: colors.white,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: colors.line,
-    padding: 16,
-    marginBottom: 10,
+  topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    minHeight: 48,
+    marginBottom: spacing.xs,
   },
-  correctAnswer: { borderColor: colors.green, backgroundColor: colors.greenPale },
-  wrongAnswer: { borderColor: colors.red, backgroundColor: colors.redPale },
-  answerText: { color: colors.ink, fontSize: 15, fontWeight: '700' },
+  topBtn: {
+    minHeight: 48,
+    minWidth: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  backText: { ...typography.label },
+  counter: { ...typography.numeric },
+  dirBtn: {
+    minHeight: 48,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  dirBtnText: { ...typography.caption },
+  progressTrack: {
+    height: 8,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+    marginBottom: spacing.md,
+  },
+  progressFill: { height: '100%', borderRadius: radii.full },
+  deckStage: {
+    flex: 1,
+    minHeight: 340,
+    position: 'relative',
+    marginBottom: spacing.sm,
+  },
+  cardFaceAbsolute: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backfaceVisibility: 'hidden',
+  },
+  flashCard: {
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  cardInnerTap: {
+    flex: 1,
+    padding: spacing.md,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cardTopRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+  },
+  cardLabel: { ...typography.caption, letterSpacing: 1.2 },
+  speakBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardBodyCenter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    maxWidth: 320,
+    width: '100%',
+    paddingVertical: spacing.sm,
+  },
+  flashTerm: {
+    ...typography.display,
+    textAlign: 'center',
+  },
+  flashPronunciation: {
+    ...typography.bodyStrong,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
+  flashTranslation: {
+    ...typography.title,
+    textAlign: 'center',
+  },
+  divider: {
+    width: 64,
+    height: 2,
+    marginVertical: spacing.sm,
+  },
+  cardContextTerm: {
+    ...typography.body,
+    textAlign: 'center',
+  },
+  tapHint: {
+    ...typography.caption,
+    textAlign: 'center',
+  },
+  gradeRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  gradeBtn: {
+    flex: 1,
+    minHeight: 56,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+  },
+  gradeTitle: { ...typography.bodyStrong },
+  gradeSub: { ...typography.caption },
+  gradeCenter: { alignItems: 'center' },
+  kicker: { ...typography.caption, letterSpacing: 1.2 },
+  quizHeading: { ...typography.title, marginTop: 4 },
+  quizPrompt: {
+    borderRadius: radii.xl,
+    padding: spacing.md,
+    alignItems: 'center',
+    marginVertical: spacing.sm,
+    borderWidth: 1,
+  },
+  quizPromptHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.xs,
+  },
+  lapseBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
+  },
+  lapseText: { ...typography.caption },
+  answer: {
+    minHeight: 56,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.xs,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  answerText: { ...typography.bodyStrong, textAlign: 'center' },
   feedbackBox: {
-    backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 16,
-    padding: 15,
-    marginTop: 14,
-    gap: 10,
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    marginTop: spacing.xs,
+    gap: spacing.sm,
   },
-  feedbackText: { color: colors.ink, fontWeight: '700', fontSize: 14 },
-  feedbackButton: { backgroundColor: colors.purple, borderRadius: 12, padding: 13, alignItems: 'center' },
-  feedbackButtonText: { color: colors.white, fontWeight: '800' },
-  summaryCenter: { flex: 1, justifyContent: 'center', padding: 24, maxWidth: 460, width: '100%', alignSelf: 'center' },
+  feedbackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  feedbackText: { ...typography.bodyStrong, flex: 1 },
+  feedbackButton: {
+    minHeight: 48,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  feedbackButtonText: { ...typography.label },
+  summaryCenter: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: spacing.md,
+    maxWidth: 460,
+    width: '100%',
+    alignSelf: 'center',
+  },
   summaryCard: {
-    backgroundColor: colors.white,
-    borderRadius: 24,
-    padding: 26,
+    borderRadius: radii.xl,
+    padding: spacing.md,
     borderWidth: 1,
-    borderColor: colors.line,
     alignItems: 'center',
   },
   iconCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: colors.pale,
+    width: 64,
+    height: 64,
+    borderRadius: radii.full,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: spacing.sm,
   },
-  summaryTitle: { color: colors.ink, fontSize: 23, fontWeight: '800' },
-  summarySub: { color: colors.muted, fontSize: 14, marginTop: 6 },
-  xpBadge: {
+  summaryTitle: { ...typography.title, textAlign: 'center' },
+  summarySub: { ...typography.body, marginTop: spacing.xs, textAlign: 'center' },
+  summaryMetricsRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.pale,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 14,
-    marginTop: 16,
+    gap: spacing.xs,
+    width: '100%',
+    marginTop: spacing.md,
   },
-  xpBadgeText: { color: colors.purple, fontWeight: '800', fontSize: 15 },
+  summaryMetricBox: {
+    flex: 1,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+    alignItems: 'center',
+  },
+  summaryMetricNum: { ...typography.numericLarge },
+  summaryMetricLabel: { ...typography.caption, marginTop: 4 },
   doneBtn: {
     width: '100%',
-    backgroundColor: colors.purple,
-    borderRadius: 14,
-    padding: 15,
+    minHeight: 48,
+    borderRadius: radii.md,
     alignItems: 'center',
-    marginTop: 20,
+    justifyContent: 'center',
+    marginTop: spacing.md,
   },
-  doneBtnText: { color: colors.white, fontWeight: '800', fontSize: 15 },
+  doneBtnText: { ...typography.bodyStrong },
 });

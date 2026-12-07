@@ -1,19 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Image,
   Modal,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   analyzePhotoWithGemini,
   analyzePhotoWithOfflineOcr,
@@ -21,9 +25,14 @@ import {
   analyzePhotoWithProxy,
   buildReportFromText,
   resolveImageBase64,
-  testAiConnection,
 } from '../services/scanner';
-import { colors, deckColors, LANGUAGES } from '../theme';
+import {
+  deckColors,
+  LANGUAGES,
+  radii,
+  spacing,
+  typography,
+} from '../theme';
 import {
   AiProvider,
   Card,
@@ -33,8 +42,12 @@ import {
   ScanReport,
   SkippedItem,
   SkipReason,
+  ThemePreference,
 } from '../types';
 import { makeId } from '../utils/gamification';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
+import { Strings } from '../utils/i18n';
+import { useAppTheme } from '../utils/useAppTheme';
 
 type Props = {
   decks: Deck[];
@@ -47,12 +60,8 @@ type Props = {
   aiProxyUrl: string;
   geminiApiKey: string;
   openRouterApiKey: string;
-  onSaveAiConfig: (patch: {
-    aiProvider?: AiProvider;
-    aiProxyUrl?: string;
-    geminiApiKey?: string;
-    openRouterApiKey?: string;
-  }) => void;
+  themePreference: ThemePreference;
+  strings: Strings;
   onBack: () => void;
   onConfirmSave: (params: {
     mode: 'new' | 'existing';
@@ -68,13 +77,6 @@ type Props = {
   }) => void;
 };
 
-const SKIP_LABELS: Record<SkipReason, { label: string; bg: string; fg: string }> = {
-  missing_translation: { label: 'Missing translation', bg: colors.orangePale, fg: colors.orange },
-  unclear: { label: 'Unclear / cut off', bg: colors.redPale, fg: colors.red },
-  duplicate: { label: 'Already in deck', bg: colors.pale, fg: colors.purple },
-  non_vocab: { label: 'Header / skipped', bg: '#EFEFF4', fg: colors.muted },
-};
-
 export function ImportReportScreen({
   decks,
   cards,
@@ -86,18 +88,22 @@ export function ImportReportScreen({
   aiProxyUrl,
   geminiApiKey,
   openRouterApiKey,
-  onSaveAiConfig,
+  themePreference,
+  strings,
   onBack,
   onConfirmSave,
 }: Props) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+
   const [step, setStep] = useState<'choose' | 'report'>('choose');
   const [targetMode, setTargetMode] = useState<'new' | 'existing'>(initialMode);
-  const [targetDeckId, setTargetDeckId] = useState<string>(initialDeckId || decks[0]?.id || '');
+  const [targetDeckId, setTargetDeckId] = useState<string>(
+    initialDeckId || decks[0]?.id || ''
+  );
   const [newDeckTitle, setNewDeckTitle] = useState('');
   const [newDeckLanguage, setNewDeckLanguage] = useState<Language>('Russian');
-  const [newDeckColor, setNewDeckColor] = useState(
-    deckColors[decks.length % deckColors.length]
-  );
+  const [newDeckColor] = useState(deckColors[decks.length % deckColors.length]);
 
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
@@ -105,25 +111,51 @@ export function ImportReportScreen({
   const [pasteText, setPasteText] = useState('');
 
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzePct, setAnalyzePct] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<ScanReport | null>(null);
   const [showRawPreview, setShowRawPreview] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [showQuickAiBox, setShowQuickAiBox] = useState(false);
-  const [testingKey, setTestingKey] = useState(false);
-  const [keyStatusMsg, setKeyStatusMsg] = useState<string | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
 
-  const activeAiKey =
-    aiProvider === 'gemini' ? geminiApiKey.trim() : openRouterApiKey.trim();
-  const hasManagedProxy = aiProxyUrl.trim().length > 0;
-  const hasAnyAi = hasManagedProxy || activeAiKey.length > 0 || geminiApiKey.trim().length > 0 || openRouterApiKey.trim().length > 0;
+  const progressBar = useSharedValue(0);
+  const pctTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    progressBar.value = withTiming(analyzePct / 100, { duration: 220 });
+  }, [analyzePct, progressBar]);
+
+  useEffect(
+    () => () => {
+      if (pctTimerRef.current) clearInterval(pctTimerRef.current);
+    },
+    []
+  );
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${Math.round(progressBar.value * 100)}%`,
+  }));
 
   const existingCardsForCheck =
     targetMode === 'existing'
       ? cards.filter((c) => c.deckId === targetDeckId)
       : [];
 
+  function skipLabel(reason: SkipReason): { label: string; bg: string; fg: string } {
+    switch (reason) {
+      case 'missing_translation':
+        return { label: 'Missing pair', bg: theme.warningSoft, fg: theme.warning };
+      case 'unclear':
+        return { label: 'Unclear', bg: theme.dangerSoft, fg: theme.danger };
+      case 'duplicate':
+        return { label: 'Duplicate', bg: theme.accentSoft, fg: theme.accentText };
+      default:
+        return { label: 'Header / skipped', bg: theme.surfaceMuted, fg: theme.textMuted };
+    }
+  }
+
   async function pickPhoto(useCamera: boolean) {
+    hapticSelection();
     setErrorMsg(null);
     const permission = useCamera
       ? await ImagePicker.requestCameraPermissionsAsync()
@@ -132,12 +164,11 @@ export function ImportReportScreen({
     if (!permission.granted) {
       Alert.alert(
         'Permission needed',
-        `Please allow ${useCamera ? 'camera' : 'photo library'} access to scan a page.`
+        `Allow ${useCamera ? 'camera' : 'photo library'} access to continue.`
       );
       return;
     }
 
-    // Quality 1: OCR and AI vision both lose accuracy on recompressed photos.
     const result = useCamera
       ? await ImagePicker.launchCameraAsync({ quality: 1, base64: true })
       : await ImagePicker.launchImageLibraryAsync({
@@ -155,43 +186,53 @@ export function ImportReportScreen({
   }
 
   function applyReport(nextReport: ScanReport) {
-    setReport(nextReport);
-    if (targetMode === 'new' && !newDeckTitle.trim()) {
-      setNewDeckTitle(nextReport.suggestedDeckTitle);
-      setNewDeckLanguage(nextReport.detectedLanguage);
-    }
-    setStep('report');
+    setAnalyzePct(100);
+    setTimeout(() => {
+      setReport(nextReport);
+      if (targetMode === 'new' && !newDeckTitle.trim()) {
+        setNewDeckTitle(nextReport.suggestedDeckTitle);
+        setNewDeckLanguage(nextReport.detectedLanguage);
+      }
+      hapticSuccess();
+      setStep('report');
+    }, 180);
   }
 
-  async function runQuickVerify() {
-    setTestingKey(true);
-    setKeyStatusMsg(null);
-    const res = await testAiConnection({
-      provider: aiProvider,
-      apiKey: activeAiKey,
-      proxyUrl: aiProxyUrl,
-    });
-    setKeyStatusMsg(res.message);
-    setTestingKey(false);
+  function startSimulatedProgress() {
+    setAnalyzePct(12);
+    if (pctTimerRef.current) clearInterval(pctTimerRef.current);
+    pctTimerRef.current = setInterval(() => {
+      setAnalyzePct((prev) => {
+        if (prev >= 92) return prev;
+        const stepSize = prev < 50 ? 9 : prev < 78 ? 5 : 2;
+        return Math.min(92, prev + stepSize);
+      });
+    }, 320);
+  }
+
+  function stopSimulatedProgress() {
+    if (pctTimerRef.current) {
+      clearInterval(pctTimerRef.current);
+      pctTimerRef.current = null;
+    }
   }
 
   async function runPhotoAnalysis() {
     if (!imageUri || analyzing) return;
     setAnalyzing(true);
     setErrorMsg(null);
+    startSimulatedProgress();
 
     try {
-      const hasPrimaryKey = activeAiKey.length > 0;
-      const hasFallbackOpenRouter =
-        aiProvider !== 'openrouter' && openRouterApiKey.trim().length > 0;
-      const hasFallbackGemini =
-        aiProvider !== 'gemini' && geminiApiKey.trim().length > 0;
+      const hasManagedProxy = aiProxyUrl.trim().length > 0;
+      const hasGemini = geminiApiKey.trim().length > 0;
+      const hasOpenRouter = openRouterApiKey.trim().length > 0;
 
-      if (hasManagedProxy || hasPrimaryKey || hasFallbackOpenRouter || hasFallbackGemini) {
+      if (hasManagedProxy || hasGemini || hasOpenRouter) {
         const b64 = await resolveImageBase64(imageUri, imageBase64);
         if (b64) {
           try {
-            if (hasManagedProxy && (aiProvider === 'proxy' || !hasPrimaryKey)) {
+            if (hasManagedProxy && (aiProvider === 'proxy' || (!hasGemini && !hasOpenRouter))) {
               const proxyReport = await analyzePhotoWithProxy({
                 base64: b64,
                 mimeType: imageMimeType,
@@ -203,7 +244,7 @@ export function ImportReportScreen({
               applyReport(proxyReport);
               return;
             }
-            if (aiProvider === 'gemini' && geminiApiKey.trim()) {
+            if (aiProvider === 'gemini' && hasGemini) {
               const aiReport = await analyzePhotoWithGemini({
                 base64: b64,
                 mimeType: imageMimeType,
@@ -213,7 +254,7 @@ export function ImportReportScreen({
               applyReport(aiReport);
               return;
             }
-            if (aiProvider === 'openrouter' && openRouterApiKey.trim()) {
+            if (aiProvider === 'openrouter' && hasOpenRouter) {
               const aiReport = await analyzePhotoWithOpenRouter({
                 base64: b64,
                 mimeType: imageMimeType,
@@ -225,44 +266,16 @@ export function ImportReportScreen({
             }
           } catch (aiErr) {
             const msg = aiErr instanceof Error ? aiErr.message : 'AI request failed';
-            // Try secondary AI provider if configured, then offline OCR on web.
-            try {
-              if (hasFallbackOpenRouter) {
-                const alt = await analyzePhotoWithOpenRouter({
-                  base64: b64,
-                  mimeType: imageMimeType,
-                  apiKey: openRouterApiKey,
-                  existingCards: existingCardsForCheck,
-                });
-                alt.warnings.unshift(`Gemini fell back to OpenRouter: ${msg}`);
-                applyReport(alt);
-                return;
-              }
-              if (hasFallbackGemini) {
-                const alt = await analyzePhotoWithGemini({
-                  base64: b64,
-                  mimeType: imageMimeType,
-                  apiKey: geminiApiKey,
-                  existingCards: existingCardsForCheck,
-                });
-                alt.warnings.unshift(`OpenRouter fell back to Gemini: ${msg}`);
-                applyReport(alt);
-                return;
-              }
-            } catch {
-              // continue to offline OCR fallback
-            }
-
             try {
               const ocrReport = await analyzePhotoWithOfflineOcr({
                 imageUri,
                 existingCards: existingCardsForCheck,
               });
-              ocrReport.warnings.unshift(`AI vision fell back to offline OCR: ${msg}`);
+              ocrReport.warnings.unshift(`Fallback OCR used: ${msg}`);
               applyReport(ocrReport);
               return;
             } catch {
-              setErrorMsg(`AI analysis failed: ${msg}`);
+              setErrorMsg(msg);
               return;
             }
           }
@@ -276,18 +289,17 @@ export function ImportReportScreen({
       applyReport(ocrReport);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Could not analyze photo. Connect a free Gemini/OpenRouter key above or paste text below.'
+        err instanceof Error ? err.message : 'Could not analyze photo.'
       );
     } finally {
+      stopSimulatedProgress();
       setAnalyzing(false);
     }
   }
 
   function runTextAnalysis() {
     if (!pasteText.trim()) {
-      Alert.alert('Paste text first', 'Add a list of term — translation pairs to generate a report.');
+      Alert.alert('Paste text first', 'Enter term — translation pairs.');
       return;
     }
     setErrorMsg(null);
@@ -313,6 +325,7 @@ export function ImportReportScreen({
   }
 
   function toggleCandidate(id: string) {
+    hapticSelection();
     setReport((prev) =>
       prev
         ? {
@@ -349,7 +362,6 @@ export function ImportReportScreen({
                 translation: '',
                 selected: true,
                 confidence: 'high',
-                note: 'Added manually',
               },
             ],
           }
@@ -358,13 +370,13 @@ export function ImportReportScreen({
   }
 
   function rescueSkippedItem(item: SkippedItem) {
+    hapticSelection();
     const newCandidate: ScanCandidate = {
       id: makeId(),
       term: item.partialTerm || item.rawText,
       translation: item.partialTranslation || '',
       selected: true,
       confidence: 'low',
-      note: 'Rescued from skipped — verify both sides',
     };
     setReport((prev) =>
       prev
@@ -403,18 +415,18 @@ export function ImportReportScreen({
 
   function handleOpenConfirm() {
     if (targetMode === 'new' && !newDeckTitle.trim()) {
-      Alert.alert('Deck title needed', 'Enter a name for your new deck before saving.');
+      Alert.alert('Deck title needed', 'Enter a deck title first.');
       return;
     }
     if (incompleteSelected.length > 0) {
       Alert.alert(
-        'Finish incomplete cards',
-        `${incompleteSelected.length} selected card(s) are missing a term or translation. Complete or uncheck them first.`
+        'Finish incomplete rows',
+        `${incompleteSelected.length} selected row(s) need both sides.`
       );
       return;
     }
     if (validSelected.length === 0) {
-      Alert.alert('No cards selected', 'Select or add at least one complete card to save.');
+      Alert.alert('No cards selected', 'Select at least one card to save.');
       return;
     }
     setConfirmOpen(true);
@@ -425,7 +437,7 @@ export function ImportReportScreen({
     onConfirmSave({
       mode: targetMode,
       existingDeckId: targetDeckId,
-      newDeckTitle: newDeckTitle.trim() || 'Scanned Study Deck',
+      newDeckTitle: newDeckTitle.trim() || 'Scanned Deck',
       newDeckLanguage,
       newDeckColor,
       cardsToAdd: validSelected.map((c) => ({
@@ -439,81 +451,131 @@ export function ImportReportScreen({
   const targetDeckObj = decks.find((d) => d.id === targetDeckId) ?? decks[0];
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <Pressable
-          onPress={() => {
-            if (step === 'report') {
-              setStep('choose');
-            } else {
-              onBack();
-            }
-          }}
-        >
-          <Text style={styles.back}>
-            {step === 'report' ? '‹  Back to photo / text' : '‹  Back'}
-          </Text>
-        </Pressable>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.topActions}>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.backBtn}
+            onPress={() => {
+              if (step === 'report') setStep('choose');
+              else onBack();
+            }}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.accentText} />
+            <Text style={[styles.backText, { color: theme.accentText }]}>
+              {step === 'report' ? strings.scanMode : strings.allDecksBack}
+            </Text>
+          </Pressable>
 
-        <Text style={styles.kicker}>
-          {step === 'choose' ? 'SCAN & EXTRACT' : 'PRE-SAVE AI REPORT'}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={strings.aboutScanTitle}
+            style={[styles.helpIconBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+            onPress={() => setAboutOpen(true)}
+          >
+            <Ionicons
+              name="help-circle-outline"
+              size={22}
+              color={theme.textMuted}
+            />
+          </Pressable>
+        </View>
+
+        <Text style={[styles.heading, { color: theme.text }]}>
+          {step === 'choose' ? strings.scanScreenTitle : strings.reportScreenTitle}
         </Text>
-        <Text style={styles.heading}>
-          {step === 'choose'
-            ? 'Scan a page into a deck.'
-            : 'Review report & confirm.'}
-        </Text>
-        <Text style={styles.subtitle}>
-          {step === 'choose'
-            ? 'Capture notes or a textbook page. You will see a full report of what will be added and what was skipped before anything is saved.'
-            : 'Inspect what the scanner extracted, rescue anything it skipped, and confirm when ready.'}
+        <Text style={[styles.subtitle, { color: theme.textMuted }]}>
+          {step === 'choose' ? strings.scanScreenSub : strings.reportScreenSub}
         </Text>
 
         {step === 'choose' ? (
           <>
-            <View style={styles.cardBox}>
-              <Text style={styles.boxLabel}>WHERE SHOULD THESE CARDS GO?</Text>
+            <View
+              style={[
+                styles.cardBox,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
               <View style={styles.segmentRow}>
                 <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: targetMode === 'new' }}
                   style={[
                     styles.segmentBtn,
-                    targetMode === 'new' && styles.segmentActive,
+                    {
+                      backgroundColor:
+                        targetMode === 'new' ? theme.accent : theme.surfaceMuted,
+                      borderColor:
+                        targetMode === 'new' ? theme.accent : theme.border,
+                    },
                   ]}
                   onPress={() => setTargetMode('new')}
                 >
                   <Ionicons
                     name="add-circle-outline"
-                    size={16}
-                    color={targetMode === 'new' ? colors.white : colors.ink}
+                    size={18}
+                    color={targetMode === 'new' ? theme.onAccent : theme.text}
                   />
                   <Text
                     style={[
                       styles.segmentText,
-                      targetMode === 'new' && styles.segmentTextActive,
+                      {
+                        color:
+                          targetMode === 'new' ? theme.onAccent : theme.text,
+                      },
                     ]}
                   >
-                    Create New Deck
+                    {strings.targetNewDeck}
                   </Text>
                 </Pressable>
                 <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: targetMode === 'existing' }}
                   style={[
                     styles.segmentBtn,
-                    targetMode === 'existing' && styles.segmentActive,
+                    {
+                      backgroundColor:
+                        targetMode === 'existing'
+                          ? theme.accent
+                          : theme.surfaceMuted,
+                      borderColor:
+                        targetMode === 'existing' ? theme.accent : theme.border,
+                    },
                   ]}
                   onPress={() => setTargetMode('existing')}
                 >
                   <Ionicons
                     name="albums-outline"
-                    size={16}
-                    color={targetMode === 'existing' ? colors.white : colors.ink}
+                    size={18}
+                    color={
+                      targetMode === 'existing' ? theme.onAccent : theme.text
+                    }
                   />
                   <Text
                     style={[
                       styles.segmentText,
-                      targetMode === 'existing' && styles.segmentTextActive,
+                      {
+                        color:
+                          targetMode === 'existing'
+                            ? theme.onAccent
+                            : theme.text,
+                      },
                     ]}
                   >
-                    Existing Deck
+                    {strings.targetExistingDeck}
                   </Text>
                 </Pressable>
               </View>
@@ -523,312 +585,334 @@ export function ImportReportScreen({
                   <TextInput
                     value={newDeckTitle}
                     onChangeText={setNewDeckTitle}
-                    placeholder="New deck title (or let AI suggest one)"
-                    placeholderTextColor={colors.muted}
-                    style={styles.input}
+                    placeholder={strings.deckTitlePlaceholder}
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
                   />
                   <View style={styles.chipRow}>
-                    {LANGUAGES.map((lang) => (
-                      <Pressable
-                        key={lang}
-                        style={[
-                          styles.langChip,
-                          newDeckLanguage === lang && styles.langChipActive,
-                        ]}
-                        onPress={() => setNewDeckLanguage(lang)}
-                      >
-                        <Text
+                    {LANGUAGES.map((lang) => {
+                      const active = newDeckLanguage === lang;
+                      return (
+                        <Pressable
+                          key={lang}
+                          accessibilityRole="button"
                           style={[
-                            styles.langChipText,
-                            newDeckLanguage === lang && styles.langChipTextActive,
+                            styles.langChip,
+                            {
+                              backgroundColor: active
+                                ? theme.accentSoft
+                                : theme.surfaceMuted,
+                              borderColor: active ? theme.accent : theme.border,
+                            },
                           ]}
+                          onPress={() => setNewDeckLanguage(lang)}
                         >
-                          {lang}
-                        </Text>
-                      </Pressable>
-                    ))}
+                          <Text
+                            style={[
+                              styles.langChipText,
+                              {
+                                color: active
+                                  ? theme.accentText
+                                  : theme.textMuted,
+                              },
+                            ]}
+                          >
+                            {lang}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 </View>
               ) : (
                 <View style={styles.chipRow}>
-                  {decks.map((deck) => (
-                    <Pressable
-                      key={deck.id}
-                      style={[
-                        styles.langChip,
-                        targetDeckId === deck.id && styles.langChipActive,
-                      ]}
-                      onPress={() => setTargetDeckId(deck.id)}
-                    >
-                      <Text
+                  {decks.map((deck) => {
+                    const active = targetDeckId === deck.id;
+                    return (
+                      <Pressable
+                        key={deck.id}
+                        accessibilityRole="button"
                         style={[
-                          styles.langChipText,
-                          targetDeckId === deck.id && styles.langChipTextActive,
+                          styles.langChip,
+                          {
+                            backgroundColor: active
+                              ? theme.accentSoft
+                              : theme.surfaceMuted,
+                            borderColor: active ? theme.accent : theme.border,
+                          },
                         ]}
+                        onPress={() => setTargetDeckId(deck.id)}
                       >
-                        {deck.title}
-                      </Text>
-                    </Pressable>
-                  ))}
+                        <Text
+                          style={[
+                            styles.langChipText,
+                            {
+                              color: active ? theme.accentText : theme.textMuted,
+                            },
+                          ]}
+                        >
+                          {deck.title}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               )}
             </View>
 
-            <Pressable
-              style={styles.modeBanner}
-              onPress={() => setShowQuickAiBox((v) => !v)}
-            >
-              <Ionicons
-                name={hasAnyAi ? 'sparkles' : 'scan-outline'}
-                size={20}
-                color={hasAnyAi ? colors.purple : colors.orange}
-              />
-              <View style={styles.grow}>
-                <Text style={styles.modeTitle}>
-                  {hasManagedProxy
-                    ? 'Managed Cloud AI Ready (Zero Setup)'
-                    : hasAnyAi
-                    ? `${aiProvider === 'gemini' ? 'Gemini Free' : 'OpenRouter Free'} AI Vision Ready`
-                    : 'Offline OCR Only (Cannot Translate)'}
-                </Text>
-                <Text style={styles.modeSub}>
-                  {hasManagedProxy
-                    ? 'Connected via owner proxy — supports eng - spell - kz & handwriting automatically.'
-                    : hasAnyAi
-                    ? 'Understands 2-column & 3-column (eng - spell - kz) sheets. Tap to edit.'
-                    : 'Offline OCR reads printed text on web only. Tap here to connect free AI or a proxy.'}
-                </Text>
-              </View>
-              <Ionicons
-                name={showQuickAiBox ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color={colors.muted}
-              />
-            </Pressable>
-
-            {showQuickAiBox && (
-              <View style={styles.cardBox}>
-                <View style={styles.segmentRow}>
-                  <Pressable
-                    style={[
-                      styles.segmentBtn,
-                      aiProvider === 'gemini' && styles.segmentActive,
-                    ]}
-                    onPress={() => {
-                      onSaveAiConfig({ aiProvider: 'gemini' });
-                      setKeyStatusMsg(null);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        aiProvider === 'gemini' && styles.segmentTextActive,
-                      ]}
-                    >
-                      Gemini Free
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[
-                      styles.segmentBtn,
-                      aiProvider === 'openrouter' && styles.segmentActive,
-                    ]}
-                    onPress={() => {
-                      onSaveAiConfig({ aiProvider: 'openrouter' });
-                      setKeyStatusMsg(null);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        aiProvider === 'openrouter' && styles.segmentTextActive,
-                      ]}
-                    >
-                      OpenRouter Free
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <TextInput
-                  value={aiProvider === 'gemini' ? geminiApiKey : openRouterApiKey}
-                  onChangeText={(val) => {
-                    if (aiProvider === 'gemini') {
-                      onSaveAiConfig({ geminiApiKey: val.trim() });
-                    } else {
-                      onSaveAiConfig({ openRouterApiKey: val.trim() });
-                    }
-                    setKeyStatusMsg(null);
-                  }}
-                  placeholder={
-                    aiProvider === 'gemini'
-                      ? 'Paste free Gemini API key (aistudio.google.com/apikey)'
-                      : 'Paste free OpenRouter API key (openrouter.ai/keys)'
-                  }
-                  placeholderTextColor={colors.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[styles.input, { marginTop: 10 }]}
-                />
-
-                <Pressable
-                  style={[styles.secondaryBtn, { marginTop: 10, padding: 11 }]}
-                  disabled={testingKey}
-                  onPress={runQuickVerify}
-                >
-                  <Text style={styles.secondaryBtnText}>
-                    {testingKey ? 'Verifying connection...' : 'Verify Free AI Connection'}
-                  </Text>
-                </Pressable>
-
-                {keyStatusMsg && (
-                  <Text style={[styles.modeSub, { marginTop: 8, color: colors.ink }]}>
-                    {keyStatusMsg}
-                  </Text>
-                )}
-              </View>
-            )}
-
             <View style={styles.photoBtnRow}>
-              <Pressable style={styles.photoActionBtn} onPress={() => pickPhoto(true)}>
-                <Ionicons name="camera-outline" size={26} color={colors.purple} />
-                <Text style={styles.photoActionTitle}>Take Photo</Text>
-                <Text style={styles.photoActionSub}>Camera scan</Text>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.photoActionBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+                onPress={() => pickPhoto(true)}
+              >
+                <Ionicons
+                  name="camera-outline"
+                  size={24}
+                  color={theme.accentText}
+                />
+                <Text style={[styles.photoActionTitle, { color: theme.text }]}>
+                  {strings.takePhoto}
+                </Text>
               </Pressable>
-              <Pressable style={styles.photoActionBtn} onPress={() => pickPhoto(false)}>
-                <Ionicons name="images-outline" size={26} color={colors.purple} />
-                <Text style={styles.photoActionTitle}>Gallery</Text>
-                <Text style={styles.photoActionSub}>Pick image</Text>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.photoActionBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+                onPress={() => pickPhoto(false)}
+              >
+                <Ionicons
+                  name="images-outline"
+                  size={24}
+                  color={theme.accentText}
+                />
+                <Text style={[styles.photoActionTitle, { color: theme.text }]}>
+                  {strings.fromGallery}
+                </Text>
               </Pressable>
             </View>
 
             {imageUri && (
-              <View style={styles.previewCard}>
-                <Image source={{ uri: imageUri }} style={styles.previewImg} />
-                <View style={styles.grow}>
-                  <Text style={styles.previewTitle}>Photo ready for inspection</Text>
-                  <Text style={styles.previewSub}>
-                    Tap Analyze below to generate your pre-save report.
-                  </Text>
-                  <Pressable
-                    style={[styles.primaryBtn, analyzing && styles.btnDisabled]}
-                    disabled={analyzing}
-                    onPress={runPhotoAnalysis}
-                  >
-                    {analyzing ? (
-                      <ActivityIndicator color={colors.white} size="small" />
-                    ) : (
-                      <Ionicons name="sparkles-outline" size={18} color={colors.white} />
-                    )}
-                    <Text style={styles.primaryBtnText}>
-                      {analyzing ? 'Analyzing photo…' : 'Analyze Photo & Show Report'}
+              <View
+                style={[
+                  styles.previewCard,
+                  { backgroundColor: theme.surface, borderColor: theme.accent },
+                ]}
+              >
+                <View style={styles.previewTop}>
+                  <Image
+                    source={{ uri: imageUri }}
+                    style={[
+                      styles.previewImg,
+                      { backgroundColor: theme.surfaceMuted },
+                    ]}
+                  />
+                  <View style={styles.grow}>
+                    <Text style={[styles.previewTitle, { color: theme.text }]}>
+                      {strings.photoReady}
                     </Text>
-                  </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      style={[
+                        styles.primaryBtn,
+                        { backgroundColor: theme.accent },
+                        analyzing && styles.btnDisabled,
+                      ]}
+                      disabled={analyzing}
+                      onPress={runPhotoAnalysis}
+                    >
+                      <Ionicons
+                        name="scan-outline"
+                        size={18}
+                        color={theme.onAccent}
+                      />
+                      <Text
+                        style={[styles.primaryBtnText, { color: theme.onAccent }]}
+                      >
+                        {analyzing ? strings.analyzingPhoto : strings.analyzePhoto}
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
+
+                {analyzing && (
+                  <View style={styles.progressWrap}>
+                    <View style={styles.progressLabels}>
+                      <Text style={[styles.progressStage, { color: theme.textMuted }]}>
+                        {analyzePct < 35
+                          ? 'Uploading'
+                          : analyzePct < 75
+                          ? 'Reading words'
+                          : 'Building report'}
+                      </Text>
+                      <Text style={[styles.progressPctText, { color: theme.accentText }]}>
+                        {analyzePct}%
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.progressTrack,
+                        { backgroundColor: theme.surfaceMuted },
+                      ]}
+                    >
+                      <Animated.View
+                        style={[
+                          styles.progressFill,
+                          { backgroundColor: theme.accent },
+                          progressFillStyle,
+                        ]}
+                      />
+                    </View>
+                  </View>
+                )}
               </View>
             )}
 
             {errorMsg && (
-              <View style={styles.warningBox}>
-                <Ionicons name="alert-circle-outline" size={20} color={colors.red} />
-                <Text style={styles.warningText}>{errorMsg}</Text>
+              <View
+                style={[styles.warningBox, { backgroundColor: theme.dangerSoft }]}
+              >
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={20}
+                  color={theme.danger}
+                />
+                <Text style={[styles.warningText, { color: theme.danger }]}>
+                  {errorMsg}
+                </Text>
               </View>
             )}
 
-            <Text style={styles.orLabel}>OR PASTE NOTES / VOCABULARY LIST</Text>
             <TextInput
               multiline
               value={pasteText}
               onChangeText={setPasteText}
-              placeholder={'Hemostasis — Гемостаз\nInflammation — Воспаление\nResilience'}
-              placeholderTextColor={colors.muted}
-              style={[styles.input, styles.textArea]}
+              placeholder={strings.pastePlaceholder}
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.input,
+                styles.textArea,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
             />
-            <Pressable style={styles.secondaryBtn} onPress={runTextAnalysis}>
-              <Text style={styles.secondaryBtnText}>Generate Pre-Save Report from Text →</Text>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.secondaryBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+              onPress={runTextAnalysis}
+            >
+              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                {strings.createFromText}
+              </Text>
             </Pressable>
           </>
         ) : report ? (
           <>
-            {/* OVERALL REPORT CARD */}
-            <View style={styles.reportHero}>
-              <View style={styles.reportHeaderRow}>
-                <View style={styles.sourcePill}>
-                  <Ionicons
-                    name={
-                      report.source === 'proxy' ||
-                      report.source === 'gemini' ||
-                      report.source === 'openrouter'
-                        ? 'sparkles'
-                        : 'document-text-outline'
-                    }
-                    size={14}
-                    color={colors.purple}
-                  />
-                  <Text style={styles.sourcePillText}>
-                    {report.source === 'proxy'
-                      ? `Managed AI (${report.modelUsed ?? 'free'})`
-                      : report.source === 'gemini'
-                      ? `Gemini (${report.modelUsed ?? 'free'})`
-                      : report.source === 'openrouter'
-                      ? `OpenRouter (${report.modelUsed ?? 'free'})`
-                      : report.source === 'ocr'
-                      ? 'Offline OCR Report'
-                      : 'Text Parser Report'}
-                  </Text>
-                </View>
-                <Text style={styles.linesFoundText}>
-                  {report.totalLinesFound} items scanned
-                </Text>
-              </View>
-
-              <Text style={styles.reportSummaryText}>{report.overallSummary}</Text>
+            {/* COMPACT REPORT SUMMARY */}
+            <View
+              style={[
+                styles.reportHero,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.reportSummaryText, { color: theme.text }]}>
+                {report.overallSummary}
+              </Text>
 
               <View style={styles.statsBadgeRow}>
-                <View style={[styles.statPill, { backgroundColor: colors.greenPale }]}>
-                  <Text style={[styles.statPillNum, { color: colors.green }]}>
+                <View
+                  style={[styles.statPill, { backgroundColor: theme.successSoft }]}
+                >
+                  <Text style={[styles.statPillNum, { color: theme.success }]}>
                     {validSelected.length}
                   </Text>
-                  <Text style={[styles.statPillLabel, { color: colors.green }]}>
-                    To Add
+                  <Text style={[styles.statPillLabel, { color: theme.success }]}>
+                    To add
                   </Text>
                 </View>
-                <View style={[styles.statPill, { backgroundColor: colors.orangePale }]}>
-                  <Text style={[styles.statPillNum, { color: colors.orange }]}>
+                <View
+                  style={[styles.statPill, { backgroundColor: theme.warningSoft }]}
+                >
+                  <Text style={[styles.statPillNum, { color: theme.warning }]}>
                     {skippedOtherCount}
                   </Text>
-                  <Text style={[styles.statPillLabel, { color: colors.orange }]}>
-                    Skipped / Forgot
+                  <Text style={[styles.statPillLabel, { color: theme.warning }]}>
+                    Skipped
                   </Text>
                 </View>
-                <View style={[styles.statPill, { backgroundColor: colors.pale }]}>
-                  <Text style={[styles.statPillNum, { color: colors.purple }]}>
+                <View
+                  style={[styles.statPill, { backgroundColor: theme.accentSoft }]}
+                >
+                  <Text style={[styles.statPillNum, { color: theme.accentText }]}>
                     {duplicateCount}
                   </Text>
-                  <Text style={[styles.statPillLabel, { color: colors.purple }]}>
+                  <Text
+                    style={[styles.statPillLabel, { color: theme.accentText }]}
+                  >
                     Duplicates
                   </Text>
                 </View>
               </View>
 
               {report.warnings.map((warn, idx) => (
-                <View key={idx} style={styles.reportWarnRow}>
-                  <Ionicons name="warning-outline" size={16} color={colors.orange} />
-                  <Text style={styles.reportWarnText}>{warn}</Text>
+                <View
+                  key={idx}
+                  style={[
+                    styles.reportWarnRow,
+                    { backgroundColor: theme.warningSoft },
+                  ]}
+                >
+                  <Ionicons
+                    name="warning-outline"
+                    size={16}
+                    color={theme.warning}
+                  />
+                  <Text style={[styles.reportWarnText, { color: theme.text }]}>
+                    {warn}
+                  </Text>
                 </View>
               ))}
             </View>
 
-            {/* TARGET DECK SUMMARY & QUICK EDIT */}
-            <View style={styles.cardBox}>
+            {/* TARGET DECK */}
+            <View
+              style={[
+                styles.cardBox,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
               <View style={styles.rowBetween}>
-                <Text style={styles.boxLabel}>TARGET DECK</Text>
+                <Text style={[styles.boxLabel, { color: theme.textMuted }]}>
+                  {targetMode === 'new'
+                    ? strings.targetNewDeck
+                    : strings.targetExistingDeck}
+                </Text>
                 <Pressable
+                  accessibilityRole="button"
+                  style={styles.inlineHit}
                   onPress={() =>
-                    setTargetMode((prev) => (prev === 'new' ? 'existing' : 'new'))
+                    setTargetMode((prev) =>
+                      prev === 'new' ? 'existing' : 'new'
+                    )
                   }
                 >
-                  <Text style={styles.linkText}>
-                    {targetMode === 'new' ? 'Switch to existing' : 'Create new instead'}
+                  <Text style={[styles.linkText, { color: theme.accentText }]}>
+                    Switch
                   </Text>
                 </Pressable>
               </View>
@@ -838,78 +922,114 @@ export function ImportReportScreen({
                   <TextInput
                     value={newDeckTitle}
                     onChangeText={setNewDeckTitle}
-                    placeholder="New deck name"
-                    placeholderTextColor={colors.muted}
-                    style={styles.input}
+                    placeholder="Deck title"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
                   />
                   <View style={styles.chipRow}>
-                    {LANGUAGES.map((lang) => (
-                      <Pressable
-                        key={lang}
-                        style={[
-                          styles.langChip,
-                          newDeckLanguage === lang && styles.langChipActive,
-                        ]}
-                        onPress={() => setNewDeckLanguage(lang)}
-                      >
-                        <Text
+                    {LANGUAGES.map((lang) => {
+                      const active = newDeckLanguage === lang;
+                      return (
+                        <Pressable
+                          key={lang}
                           style={[
-                            styles.langChipText,
-                            newDeckLanguage === lang && styles.langChipTextActive,
+                            styles.langChip,
+                            {
+                              backgroundColor: active
+                                ? theme.accentSoft
+                                : theme.surfaceMuted,
+                              borderColor: active ? theme.accent : theme.border,
+                            },
                           ]}
+                          onPress={() => setNewDeckLanguage(lang)}
                         >
-                          {lang}
-                        </Text>
-                      </Pressable>
-                    ))}
+                          <Text
+                            style={[
+                              styles.langChipText,
+                              {
+                                color: active
+                                  ? theme.accentText
+                                  : theme.textMuted,
+                              },
+                            ]}
+                          >
+                            {lang}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 </View>
               ) : (
                 <View style={styles.chipRow}>
-                  {decks.map((deck) => (
-                    <Pressable
-                      key={deck.id}
-                      style={[
-                        styles.langChip,
-                        targetDeckId === deck.id && styles.langChipActive,
-                      ]}
-                      onPress={() => setTargetDeckId(deck.id)}
-                    >
-                      <Text
+                  {decks.map((deck) => {
+                    const active = targetDeckId === deck.id;
+                    return (
+                      <Pressable
+                        key={deck.id}
                         style={[
-                          styles.langChipText,
-                          targetDeckId === deck.id && styles.langChipTextActive,
+                          styles.langChip,
+                          {
+                            backgroundColor: active
+                              ? theme.accentSoft
+                              : theme.surfaceMuted,
+                            borderColor: active ? theme.accent : theme.border,
+                          },
                         ]}
+                        onPress={() => setTargetDeckId(deck.id)}
                       >
-                        {deck.title}
-                      </Text>
-                    </Pressable>
-                  ))}
+                        <Text
+                          style={[
+                            styles.langChipText,
+                            {
+                              color: active ? theme.accentText : theme.textMuted,
+                            },
+                          ]}
+                        >
+                          {deck.title}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               )}
             </View>
 
-            {/* ORIGINAL PHOTO / RAW TEXT ACCORDION */}
+            {/* RAW PREVIEW */}
             {(imageUri || report.rawText) && (
               <Pressable
-                style={styles.accordionHeader}
+                accessibilityRole="button"
+                style={[
+                  styles.accordionHeader,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
                 onPress={() => setShowRawPreview((v) => !v)}
               >
-                <Text style={styles.accordionTitle}>
-                  {showRawPreview
-                    ? 'Hide original photo & raw text'
-                    : 'Inspect original photo & raw text'}
+                <Text style={[styles.accordionTitle, { color: theme.accentText }]}>
+                  {showRawPreview ? 'Hide source' : 'View source photo / text'}
                 </Text>
                 <Ionicons
                   name={showRawPreview ? 'chevron-up' : 'chevron-down'}
                   size={18}
-                  color={colors.purple}
+                  color={theme.accentText}
                 />
               </Pressable>
             )}
 
             {showRawPreview && (
-              <View style={styles.rawBox}>
+              <View
+                style={[
+                  styles.rawBox,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
                 {imageUri && (
                   <Image
                     source={{ uri: imageUri }}
@@ -918,160 +1038,269 @@ export function ImportReportScreen({
                   />
                 )}
                 {report.rawText ? (
-                  <Text style={styles.rawText}>{report.rawText}</Text>
-                ) : (
-                  <Text style={styles.mutedSmall}>No raw transcription returned.</Text>
-                )}
+                  <Text style={[styles.rawText, { color: theme.textMuted }]}>
+                    {report.rawText}
+                  </Text>
+                ) : null}
               </View>
             )}
 
-            {/* SECTION 1: READY TO ADD */}
+            {/* TO ADD */}
             <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>
-                Going to Add ({validSelected.length}/{report.candidates.length})
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                {strings.goingToAdd(validSelected.length, report.candidates.length)}
               </Text>
               <View style={styles.miniLinks}>
-                <Pressable onPress={() => toggleAllCandidates(true)}>
-                  <Text style={styles.linkText}>All</Text>
+                <Pressable
+                  style={styles.inlineHit}
+                  onPress={() => toggleAllCandidates(true)}
+                >
+                  <Text style={[styles.linkText, { color: theme.accentText }]}>
+                    All
+                  </Text>
                 </Pressable>
-                <Text style={styles.mutedSmall}>·</Text>
-                <Pressable onPress={() => toggleAllCandidates(false)}>
-                  <Text style={styles.linkText}>None</Text>
+                <Pressable
+                  style={styles.inlineHit}
+                  onPress={() => toggleAllCandidates(false)}
+                >
+                  <Text style={[styles.linkText, { color: theme.textMuted }]}>
+                    None
+                  </Text>
                 </Pressable>
               </View>
             </View>
 
-            {report.candidates.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.emptyText}>
-                  No ready pairs yet. Rescue skipped items below or add a card manually.
-                </Text>
-              </View>
-            ) : (
-              report.candidates.map((item) => (
-                <View key={item.id} style={styles.candidateCard}>
-                  <Pressable
-                    onPress={() => toggleCandidate(item.id)}
-                    style={[styles.checkbox, item.selected && styles.checked]}
+            {report.candidates.map((item) => (
+              <View
+                key={item.id}
+                style={[
+                  styles.candidateCard,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: item.selected }}
+                  onPress={() => toggleCandidate(item.id)}
+                  style={styles.checkboxHit}
+                >
+                  <View
+                    style={[
+                      styles.checkbox,
+                      {
+                        borderColor: item.selected
+                          ? theme.accent
+                          : theme.border,
+                        backgroundColor: item.selected
+                          ? theme.accent
+                          : 'transparent',
+                      },
+                    ]}
                   >
                     {item.selected && (
-                      <Ionicons name="checkmark" size={16} color={colors.white} />
-                    )}
-                  </Pressable>
-                  <View style={styles.grow}>
-                    <View style={styles.candidateMetaRow}>
-                      <View
-                        style={[
-                          styles.confBadge,
-                          item.confidence === 'high'
-                            ? { backgroundColor: colors.greenPale }
-                            : item.confidence === 'medium'
-                            ? { backgroundColor: colors.goldPale }
-                            : { backgroundColor: colors.orangePale },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.confText,
-                            item.confidence === 'high'
-                              ? { color: colors.green }
-                              : item.confidence === 'medium'
-                              ? { color: '#996F00' }
-                              : { color: colors.orange },
-                          ]}
-                        >
-                          {item.confidence === 'high'
-                            ? 'High match'
-                            : item.confidence === 'medium'
-                            ? 'Double-check'
-                            : 'Needs review'}
-                        </Text>
-                      </View>
-                      <Pressable onPress={() => removeCandidate(item.id)}>
-                        <Ionicons name="trash-outline" size={16} color={colors.muted} />
-                      </Pressable>
-                    </View>
-                    {item.note ? (
-                      <Text style={styles.candidateNote}>{item.note}</Text>
-                    ) : null}
-                    <TextInput
-                      value={item.term}
-                      onChangeText={(val) => updateCandidate(item.id, 'term', val)}
-                      placeholder="Term / front"
-                      placeholderTextColor={colors.muted}
-                      style={styles.rowInput}
-                    />
-                    {(item.pronunciation !== undefined && item.pronunciation !== '') && (
-                      <TextInput
-                        value={item.pronunciation}
-                        onChangeText={(val) => updateCandidate(item.id, 'pronunciation', val)}
-                        placeholder="Spelling / pronunciation (optional)"
-                        placeholderTextColor={colors.muted}
-                        style={[styles.rowInput, { marginTop: 6 }]}
+                      <Ionicons
+                        name="checkmark"
+                        size={16}
+                        color={theme.onAccent}
                       />
                     )}
-                    <TextInput
-                      value={item.translation}
-                      onChangeText={(val) => updateCandidate(item.id, 'translation', val)}
-                      placeholder="Translation / definition"
-                      placeholderTextColor={colors.muted}
-                      style={[styles.rowInput, { marginTop: 6 }]}
-                    />
                   </View>
+                </Pressable>
+
+                <View style={styles.grow}>
+                  <View style={styles.candidateMetaRow}>
+                    <View
+                      style={[
+                        styles.confBadge,
+                        {
+                          backgroundColor:
+                            item.confidence === 'high'
+                              ? theme.successSoft
+                              : item.confidence === 'medium'
+                              ? theme.goldSoft
+                              : theme.warningSoft,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.confText,
+                          {
+                            color:
+                              item.confidence === 'high'
+                                ? theme.success
+                                : item.confidence === 'medium'
+                                ? theme.gold
+                                : theme.warning,
+                          },
+                        ]}
+                      >
+                        {item.confidence === 'high'
+                          ? 'High'
+                          : item.confidence === 'medium'
+                          ? 'Check'
+                          : 'Review'}
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      style={styles.trashHit}
+                      onPress={() => removeCandidate(item.id)}
+                    >
+                      <Ionicons
+                        name="trash-outline"
+                        size={18}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  </View>
+                  <TextInput
+                    value={item.term}
+                    onChangeText={(val) => updateCandidate(item.id, 'term', val)}
+                    placeholder="Term"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.rowInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  {item.pronunciation !== undefined && item.pronunciation !== '' && (
+                    <TextInput
+                      value={item.pronunciation}
+                      onChangeText={(val) =>
+                        updateCandidate(item.id, 'pronunciation', val)
+                      }
+                      placeholder="Pronunciation"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.rowInput,
+                        {
+                          marginTop: 6,
+                          backgroundColor: theme.background,
+                          borderColor: theme.border,
+                          color: theme.accentText,
+                        },
+                      ]}
+                    />
+                  )}
+                  <TextInput
+                    value={item.translation}
+                    onChangeText={(val) =>
+                      updateCandidate(item.id, 'translation', val)
+                    }
+                    placeholder="Translation"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.rowInput,
+                      {
+                        marginTop: 6,
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
                 </View>
-              ))
-            )}
+              </View>
+            ))}
 
             <Pressable onPress={addBlankCandidate} style={styles.addRowBtn}>
-              <Ionicons name="add-circle-outline" size={18} color={colors.purple} />
-              <Text style={styles.linkText}>Add another card manually</Text>
+              <Ionicons
+                name="add-circle-outline"
+                size={18}
+                color={theme.accentText}
+              />
+              <Text style={[styles.linkText, { color: theme.accentText }]}>
+                {strings.addManualBtn}
+              </Text>
             </Pressable>
 
-            {/* SECTION 2: WHAT WAS FORGOT / SKIPPED / DUPLICATES */}
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>
-                Skipped / Forgot / Duplicates ({report.skipped.length})
-              </Text>
-            </View>
+            {/* SKIPPED / FORGOT */}
+            <Text style={[styles.sectionTitle, { color: theme.text, marginTop: spacing.xs }]}>
+              {strings.skippedSection(report.skipped.length)}
+            </Text>
 
             {report.skipped.length === 0 ? (
-              <View style={styles.allCleanBox}>
-                <Ionicons name="checkmark-circle" size={20} color={colors.green} />
-                <Text style={styles.allCleanText}>
-                  Nothing was skipped or forgotten! Every visible line matched cleanly.
+              <View
+                style={[
+                  styles.allCleanBox,
+                  { backgroundColor: theme.successSoft },
+                ]}
+              >
+                <Ionicons
+                  name="checkmark-circle"
+                  size={20}
+                  color={theme.success}
+                />
+                <Text style={[styles.allCleanText, { color: theme.success }]}>
+                  Everything matched cleanly.
                 </Text>
               </View>
             ) : (
               report.skipped.map((item) => {
-                const badge = SKIP_LABELS[item.reason];
+                const badge = skipLabel(item.reason);
                 return (
-                  <View key={item.id} style={styles.skippedCard}>
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.skippedCard,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
                     <View style={styles.rowBetween}>
-                      <View style={[styles.confBadge, { backgroundColor: badge.bg }]}>
+                      <View
+                        style={[styles.confBadge, { backgroundColor: badge.bg }]}
+                      >
                         <Text style={[styles.confText, { color: badge.fg }]}>
                           {badge.label}
                         </Text>
                       </View>
                       <Pressable
-                        style={styles.rescueBtn}
+                        style={styles.inlineHit}
                         onPress={() => rescueSkippedItem(item)}
                       >
-                        <Ionicons name="arrow-up-circle-outline" size={16} color={colors.purple} />
-                        <Text style={styles.rescueText}>Fix & Add</Text>
+                        <Ionicons
+                          name="arrow-up-circle-outline"
+                          size={18}
+                          color={theme.accentText}
+                        />
+                        <Text
+                          style={[styles.linkText, { color: theme.accentText }]}
+                        >
+                          {strings.fixAndAdd}
+                        </Text>
                       </Pressable>
                     </View>
-                    <Text style={styles.skippedRaw}>“{item.rawText}”</Text>
-                    <Text style={styles.skippedDetail}>{item.detail}</Text>
+                    <Text style={[styles.skippedRaw, { color: theme.text }]}>
+                      “{item.rawText}”
+                    </Text>
+                    <Text
+                      style={[styles.skippedDetail, { color: theme.textMuted }]}
+                    >
+                      {item.detail}
+                    </Text>
                   </View>
                 );
               })
             )}
 
-            <Pressable style={styles.confirmMainBtn} onPress={handleOpenConfirm}>
-              <Text style={styles.confirmMainText}>
-                Review & Confirm ({validSelected.length} cards)
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.confirmMainBtn, { backgroundColor: theme.accent }]}
+              onPress={handleOpenConfirm}
+            >
+              <Text style={[styles.confirmMainText, { color: theme.onAccent }]}>
+                {strings.confirmSaveBtn(validSelected.length)}
               </Text>
-              <Ionicons name="arrow-forward" size={20} color={colors.white} />
+              <Ionicons
+                name="arrow-forward"
+                size={20}
+                color={theme.onAccent}
+              />
             </Pressable>
           </>
         ) : null}
@@ -1084,344 +1313,403 @@ export function ImportReportScreen({
         animationType="fade"
         onRequestClose={() => setConfirmOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalIconCircle}>
-              <Ionicons name="checkmark-done" size={28} color={colors.purple} />
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View
+              style={[
+                styles.modalIconCircle,
+                { backgroundColor: theme.accentSoft },
+              ]}
+            >
+              <Ionicons
+                name="checkmark-done"
+                size={28}
+                color={theme.accentText}
+              />
             </View>
-            <Text style={styles.modalTitle}>Confirm & Save?</Text>
-            <Text style={styles.modalBody}>
-              You are adding{' '}
-              <Text style={styles.bold}>{validSelected.length} cards</Text> into{' '}
-              <Text style={styles.bold}>
-                {targetMode === 'new'
-                  ? `new deck “${newDeckTitle.trim() || 'Scanned Study Deck'}” (${newDeckLanguage})`
-                  : `“${targetDeckObj?.title ?? 'Deck'}”`}
-              </Text>
-              .
-              {report && report.skipped.length > 0
-                ? `\n\n${report.skipped.length} skipped/duplicate item(s) will not be added.`
-                : ''}
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              {strings.confirmModalTitle}
+            </Text>
+            <Text style={[styles.modalBody, { color: theme.textMuted }]}>
+              {validSelected.length} cards →{' '}
+              {targetMode === 'new'
+                ? `${newDeckTitle.trim() || 'Scanned Deck'} (${newDeckLanguage})`
+                : targetDeckObj?.title ?? 'Deck'}
             </Text>
             <View style={styles.modalActions}>
               <Pressable
-                style={styles.modalCancel}
+                style={[styles.modalCancel, { backgroundColor: theme.surfaceMuted }]}
                 onPress={() => setConfirmOpen(false)}
               >
-                <Text style={styles.modalCancelText}>Go back</Text>
+                <Text style={[styles.modalCancelText, { color: theme.text }]}>
+                  {strings.cancel}
+                </Text>
               </Pressable>
-              <Pressable style={styles.modalConfirm} onPress={executeSave}>
-                <Text style={styles.modalConfirmText}>Confirm & Save</Text>
+              <Pressable
+                style={[styles.modalConfirm, { backgroundColor: theme.accent }]}
+                onPress={executeSave}
+              >
+                <Text
+                  style={[styles.modalConfirmText, { color: theme.onAccent }]}
+                >
+                  {strings.confirmAction}
+                </Text>
               </Pressable>
             </View>
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+
+      {/* ABOUT SCANNING MODAL */}
+      <Modal
+        visible={aboutOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAboutOpen(false)}
+      >
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View
+              style={[
+                styles.modalIconCircle,
+                { backgroundColor: theme.accentSoft },
+              ]}
+            >
+              <Ionicons
+                name="sparkles-outline"
+                size={26}
+                color={theme.accentText}
+              />
+            </View>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              {strings.aboutScanTitle}
+            </Text>
+            <Text style={[styles.modalBody, { color: theme.textMuted }]}>
+              {strings.aboutScanBody}
+            </Text>
+            <Pressable
+              style={[
+                styles.modalConfirm,
+                { width: '100%', backgroundColor: theme.accent },
+              ]}
+              onPress={() => setAboutOpen(false)}
+            >
+              <Text style={[styles.modalConfirmText, { color: theme.onAccent }]}>
+                OK
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
-  scroll: { padding: 20, paddingBottom: 60, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  back: { color: colors.purple, fontWeight: '800', fontSize: 15, marginBottom: 16 },
-  kicker: { color: colors.muted, fontSize: 11, fontWeight: '800', letterSpacing: 1.4, marginBottom: 6 },
-  heading: { color: colors.ink, fontSize: 26, fontWeight: '800', letterSpacing: -0.6 },
-  subtitle: { color: colors.muted, fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 18 },
-  cardBox: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.line,
-    marginBottom: 14,
+  safe: { flex: 1 },
+  scroll: {
+    padding: spacing.sm,
+    paddingBottom: spacing.xxl,
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
   },
-  boxLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.2, marginBottom: 10 },
-  segmentRow: { flexDirection: 'row', gap: 8 },
+  topActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+    marginBottom: spacing.xs,
+  },
+  backBtn: {
+    minHeight: 48,
+    minWidth: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  backText: { ...typography.label },
+  helpIconBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heading: { ...typography.title },
+  subtitle: { ...typography.body, marginTop: 4, marginBottom: spacing.sm },
+  cardBox: {
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    borderWidth: 1,
+    marginBottom: spacing.sm,
+  },
+  boxLabel: { ...typography.caption },
+  segmentRow: { flexDirection: 'row', gap: spacing.xs },
   segmentBtn: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    borderWidth: 1,
+  },
+  segmentText: { ...typography.label },
+  targetFields: { marginTop: spacing.sm },
+  input: {
+    ...typography.body,
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  langChip: {
+    minHeight: 40,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    justifyContent: 'center',
+  },
+  langChipText: { ...typography.caption },
+  grow: { flex: 1 },
+  photoBtnRow: { flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm },
+  photoActionBtn: {
+    flex: 1,
+    minHeight: 80,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
   },
-  segmentActive: { backgroundColor: colors.purple, borderColor: colors.purple },
-  segmentText: { color: colors.ink, fontWeight: '700', fontSize: 13 },
-  segmentTextActive: { color: colors.white },
-  targetFields: { marginTop: 12 },
-  input: {
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 14,
-    color: colors.ink,
-  },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
-  langChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  langChipActive: { backgroundColor: colors.pale, borderColor: colors.purple },
-  langChipText: { color: colors.muted, fontSize: 12, fontWeight: '700' },
-  langChipTextActive: { color: colors.purple },
-  modeBanner: {
-    backgroundColor: colors.pale,
-    borderRadius: 16,
-    padding: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginBottom: 14,
-  },
-  modeTitle: { color: colors.ink, fontWeight: '800', fontSize: 13 },
-  modeSub: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  grow: { flex: 1 },
-  photoBtnRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
-  photoActionBtn: {
-    flex: 1,
-    backgroundColor: colors.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.line,
-    padding: 16,
-    alignItems: 'center',
-  },
-  photoActionTitle: { color: colors.ink, fontWeight: '800', fontSize: 14, marginTop: 8 },
-  photoActionSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  photoActionTitle: { ...typography.label },
   previewCard: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.purple,
-    flexDirection: 'row',
-    gap: 12,
-    alignItems: 'center',
-    marginBottom: 14,
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    borderWidth: 1.5,
+    marginBottom: spacing.sm,
+    gap: spacing.sm,
   },
-  previewImg: { width: 72, height: 88, borderRadius: 12, backgroundColor: colors.paper },
-  previewTitle: { color: colors.ink, fontWeight: '800', fontSize: 14 },
-  previewSub: { color: colors.muted, fontSize: 12, marginTop: 3, marginBottom: 10 },
+  previewTop: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  previewImg: { width: 64, height: 76, borderRadius: radii.md },
+  previewTitle: { ...typography.label, marginBottom: spacing.xs },
   primaryBtn: {
-    backgroundColor: colors.purple,
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 14,
+    minHeight: 48,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: spacing.xs,
   },
-  primaryBtnText: { color: colors.white, fontWeight: '800', fontSize: 13 },
-  btnDisabled: { opacity: 0.65 },
-  warningBox: {
-    backgroundColor: colors.redPale,
-    borderRadius: 14,
-    padding: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  warningText: { color: colors.red, flex: 1, fontSize: 12, fontWeight: '600' },
-  orLabel: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-    marginTop: 12,
-    marginBottom: 8,
-  },
-  textArea: { minHeight: 120, textAlignVertical: 'top', lineHeight: 20 },
-  secondaryBtn: {
-    backgroundColor: colors.ink,
-    borderRadius: 14,
-    padding: 15,
-    alignItems: 'center',
-    marginTop: 12,
-  },
-  secondaryBtnText: { color: colors.white, fontWeight: '800', fontSize: 14 },
-  reportHero: {
-    backgroundColor: colors.white,
-    borderRadius: 20,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.line,
-    marginBottom: 14,
-  },
-  reportHeaderRow: {
+  primaryBtnText: { ...typography.label },
+  btnDisabled: { opacity: 0.7 },
+  progressWrap: { gap: 6 },
+  progressLabels: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
   },
-  sourcePill: {
+  progressStage: { ...typography.caption },
+  progressPctText: { ...typography.numeric },
+  progressTrack: {
+    height: 8,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', borderRadius: radii.full },
+  warningBox: {
+    borderRadius: radii.md,
+    padding: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.pale,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
+    gap: spacing.xs,
+    marginBottom: spacing.sm,
   },
-  sourcePillText: { color: colors.purple, fontSize: 11, fontWeight: '800' },
-  linesFoundText: { color: colors.muted, fontSize: 12, fontWeight: '700' },
-  reportSummaryText: { color: colors.ink, fontSize: 14, lineHeight: 20, fontWeight: '600' },
-  statsBadgeRow: { flexDirection: 'row', gap: 8, marginTop: 14 },
-  statPill: { flex: 1, borderRadius: 14, paddingVertical: 10, alignItems: 'center' },
-  statPillNum: { fontSize: 20, fontWeight: '800' },
-  statPillLabel: { fontSize: 11, fontWeight: '700', marginTop: 2 },
+  warningText: { ...typography.caption, flex: 1 },
+  textArea: { minHeight: 104, textAlignVertical: 'top' },
+  secondaryBtn: {
+    minHeight: 48,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: spacing.xs,
+  },
+  secondaryBtnText: { ...typography.label },
+  reportHero: {
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    borderWidth: 1,
+    marginBottom: spacing.sm,
+  },
+  reportSummaryText: { ...typography.bodyStrong },
+  statsBadgeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm },
+  statPill: {
+    flex: 1,
+    borderRadius: radii.md,
+    paddingVertical: spacing.xs,
+    alignItems: 'center',
+  },
+  statPillNum: { ...typography.numericLarge },
+  statPillLabel: { ...typography.caption, marginTop: 2 },
   reportWarnRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 8,
-    backgroundColor: colors.orangePale,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    padding: spacing.xs,
+    marginTop: spacing.xs,
   },
-  reportWarnText: { color: colors.ink, fontSize: 12, flex: 1, lineHeight: 17 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  linkText: { color: colors.purple, fontWeight: '800', fontSize: 13 },
-  accordionHeader: {
+  reportWarnText: { ...typography.caption, flex: 1 },
+  rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: colors.pale,
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 12,
   },
-  accordionTitle: { color: colors.purple, fontWeight: '800', fontSize: 13 },
-  rawBox: {
-    backgroundColor: colors.white,
-    borderRadius: 14,
-    padding: 12,
+  inlineHit: {
+    minHeight: 40,
+    paddingHorizontal: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  linkText: { ...typography.label },
+  accordionHeader: {
+    minHeight: 48,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     borderWidth: 1,
-    borderColor: colors.line,
-    marginBottom: 14,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.md,
+    marginBottom: spacing.sm,
   },
-  rawFullImage: { width: '100%', height: 220, borderRadius: 10, marginBottom: 10 },
-  rawText: { color: colors.ink, fontSize: 12, lineHeight: 18 },
+  accordionTitle: { ...typography.label },
+  rawBox: {
+    borderRadius: radii.md,
+    padding: spacing.sm,
+    borderWidth: 1,
+    marginBottom: spacing.sm,
+  },
+  rawFullImage: { width: '100%', height: 200, borderRadius: radii.sm, marginBottom: spacing.xs },
+  rawText: { ...typography.caption },
   sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 10,
-    marginBottom: 10,
+    marginBottom: spacing.xs,
   },
-  sectionTitle: { color: colors.ink, fontSize: 17, fontWeight: '800' },
-  miniLinks: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  mutedSmall: { color: colors.muted, fontSize: 12 },
-  emptyCard: {
-    backgroundColor: colors.white,
-    borderRadius: 14,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  emptyText: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  sectionTitle: { ...typography.heading },
+  miniLinks: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center' },
   candidateCard: {
-    backgroundColor: colors.white,
-    borderRadius: 16,
+    borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.line,
-    padding: 12,
+    padding: spacing.sm,
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 10,
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  checkboxHit: {
+    minWidth: 40,
+    minHeight: 48,
+    alignItems: 'center',
+    paddingTop: 4,
   },
   checkbox: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
+    width: 24,
+    height: 24,
+    borderRadius: 6,
     borderWidth: 2,
-    borderColor: '#C5C3D4',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
   },
-  checked: { backgroundColor: colors.purple, borderColor: colors.purple },
   candidateMetaRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 6,
   },
-  confBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8 },
-  confText: { fontSize: 11, fontWeight: '800' },
-  candidateNote: { color: colors.muted, fontSize: 11, marginBottom: 6 },
+  confBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radii.sm },
+  confText: { ...typography.caption },
+  trashHit: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   rowInput: {
-    backgroundColor: colors.paper,
-    borderRadius: 10,
+    ...typography.body,
+    minHeight: 48,
+    borderRadius: radii.sm,
     borderWidth: 1,
-    borderColor: colors.line,
-    padding: 9,
-    fontSize: 14,
-    color: colors.ink,
+    paddingHorizontal: spacing.xs,
   },
   addRowBtn: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    marginBottom: 12,
+    gap: spacing.xs,
+    marginBottom: spacing.sm,
   },
   allCleanBox: {
-    backgroundColor: colors.greenPale,
-    borderRadius: 14,
-    padding: 14,
+    borderRadius: radii.md,
+    padding: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 16,
+    gap: spacing.xs,
+    marginBottom: spacing.sm,
   },
-  allCleanText: { color: colors.green, fontWeight: '700', fontSize: 13, flex: 1 },
+  allCleanText: { ...typography.label, flex: 1 },
   skippedCard: {
-    backgroundColor: colors.white,
-    borderRadius: 15,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.line,
-    padding: 13,
-    marginBottom: 9,
+    padding: spacing.sm,
+    marginBottom: spacing.xs,
   },
-  rescueBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  rescueText: { color: colors.purple, fontWeight: '800', fontSize: 12 },
-  skippedRaw: { color: colors.ink, fontWeight: '700', fontSize: 14, marginTop: 8 },
-  skippedDetail: { color: colors.muted, fontSize: 12, marginTop: 4, lineHeight: 17 },
+  skippedRaw: { ...typography.bodyStrong, marginTop: spacing.xs },
+  skippedDetail: { ...typography.caption, marginTop: 4 },
   confirmMainBtn: {
-    backgroundColor: colors.purple,
-    borderRadius: 16,
-    padding: 17,
+    minHeight: 56,
+    borderRadius: radii.lg,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 18,
+    gap: spacing.xs,
+    marginTop: spacing.md,
   },
-  confirmMainText: { color: colors.white, fontWeight: '800', fontSize: 16 },
+  confirmMainText: { ...typography.bodyStrong },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(20, 18, 40, 0.5)',
     justifyContent: 'center',
-    padding: 24,
+    padding: spacing.md,
   },
   modalCard: {
-    backgroundColor: colors.white,
-    borderRadius: 24,
-    padding: 24,
-    maxWidth: 420,
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    padding: spacing.md,
+    maxWidth: 400,
     width: '100%',
     alignSelf: 'center',
     alignItems: 'center',
@@ -1429,36 +1717,32 @@ const styles = StyleSheet.create({
   modalIconCircle: {
     width: 56,
     height: 56,
-    borderRadius: 28,
-    backgroundColor: colors.pale,
+    borderRadius: radii.full,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: spacing.sm,
   },
-  modalTitle: { color: colors.ink, fontSize: 21, fontWeight: '800', marginBottom: 8 },
+  modalTitle: { ...typography.heading, marginBottom: spacing.xs, textAlign: 'center' },
   modalBody: {
-    color: colors.muted,
-    fontSize: 14,
-    lineHeight: 21,
+    ...typography.body,
     textAlign: 'center',
-    marginBottom: 20,
+    marginBottom: spacing.md,
   },
-  bold: { color: colors.ink, fontWeight: '800' },
-  modalActions: { flexDirection: 'row', gap: 10, width: '100%' },
+  modalActions: { flexDirection: 'row', gap: spacing.xs, width: '100%' },
   modalCancel: {
     flex: 1,
-    borderRadius: 13,
-    padding: 14,
-    backgroundColor: colors.paper,
+    minHeight: 48,
+    borderRadius: radii.md,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalCancelText: { color: colors.ink, fontWeight: '700' },
+  modalCancelText: { ...typography.label },
   modalConfirm: {
     flex: 1.3,
-    borderRadius: 13,
-    padding: 14,
-    backgroundColor: colors.purple,
+    minHeight: 48,
+    borderRadius: radii.md,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalConfirmText: { color: colors.white, fontWeight: '800' },
+  modalConfirmText: { ...typography.bodyStrong },
 });

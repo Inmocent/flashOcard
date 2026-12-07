@@ -3,39 +3,30 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { notifyOwnerSignup, testAiConnection } from '../services/scanner';
-import {
-  getEnvAccessWebhookUrl,
-  getEnvAiProxyUrl,
-  getEnvGeminiKey,
-  getEnvOpenRouterKey,
-} from '../storage';
-import { colors } from '../theme';
-import { AiProvider, AuthUser } from '../types';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { notifyOwnerSignup } from '../services/scanner';
+import { getEnvAccessWebhookUrl } from '../storage';
+import { radii, spacing, typography } from '../theme';
+import { AuthUser } from '../types';
 import { registerUser, signInUser } from '../utils/auth';
+import { useAppTheme } from '../utils/useAppTheme';
 
 type Props = {
   hasExistingAccounts: boolean;
-  onAuthenticated: (params: {
-    user: AuthUser;
-    aiProvider: AiProvider;
-    aiProxyUrl: string;
-    geminiApiKey: string;
-    openRouterApiKey: string;
-  }) => void;
+  onAuthenticated: (user: AuthUser) => void;
 };
 
 export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
+  const theme = useAppTheme();
+  const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<'signup' | 'signin'>(
     hasExistingAccounts ? 'signin' : 'signup'
   );
@@ -44,39 +35,10 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const envProxyUrl = getEnvAiProxyUrl();
-  const envWebhookUrl = getEnvAccessWebhookUrl();
-
-  const [aiProvider, setAiProvider] = useState<AiProvider>(
-    envProxyUrl ? 'proxy' : 'gemini'
-  );
-  const [aiProxyUrl] = useState(envProxyUrl);
-  const [geminiKey, setGeminiKey] = useState(getEnvGeminiKey());
-  const [openRouterKey, setOpenRouterKey] = useState(getEnvOpenRouterKey());
-  const [showAiPanel, setShowAiPanel] = useState(!envProxyUrl);
-
-  const [testingAi, setTestingAi] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
-
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const activeKey = aiProvider === 'gemini' ? geminiKey : openRouterKey;
-
-  async function handleTestAi() {
-    setTestingAi(true);
-    setAiTestResult(null);
-    const res = await testAiConnection({
-      provider: aiProvider,
-      apiKey: activeKey,
-      proxyUrl: aiProxyUrl,
-    });
-    setAiTestResult({ ok: res.ok, message: res.message });
-    setTestingAi(false);
-  }
+  const envWebhookUrl = getEnvAccessWebhookUrl();
 
   async function handleSubmit() {
     if (submitting) return;
@@ -96,13 +58,7 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
         }).catch(() => {});
       }
 
-      onAuthenticated({
-        user,
-        aiProvider,
-        aiProxyUrl,
-        geminiApiKey: geminiKey.trim(),
-        openRouterApiKey: openRouterKey.trim(),
-      });
+      onAuthenticated(user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authorization failed.');
     } finally {
@@ -111,7 +67,16 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -121,21 +86,34 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
           keyboardShouldPersistTaps="handled"
         >
           <View style={styles.header}>
-            <View style={styles.logoBox}>
-              <Ionicons name="albums" size={32} color={colors.white} />
+            <View style={[styles.logoBox, { backgroundColor: theme.accent }]}>
+              <Ionicons name="albums" size={30} color={theme.onAccent} />
             </View>
-            <Text style={styles.title}>FLashCard</Text>
-            <Text style={styles.subtitle}>
-              Sign in or create your study account to keep your decks, streaks, and AI scanner settings.
+            <Text style={[styles.title, { color: theme.text }]}>FLashCard</Text>
+            <Text style={[styles.subtitle, { color: theme.textMuted }]}>
+              Personal flashcards, match games, and AI photo scan.
             </Text>
           </View>
 
-          <View style={styles.card}>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
             <View style={styles.segmentRow}>
               <Pressable
                 accessibilityRole="tab"
                 accessibilityState={{ selected: mode === 'signup' }}
-                style={[styles.segmentBtn, mode === 'signup' && styles.segmentActive]}
+                style={[
+                  styles.segmentBtn,
+                  {
+                    backgroundColor:
+                      mode === 'signup' ? theme.accent : theme.surfaceMuted,
+                    borderColor:
+                      mode === 'signup' ? theme.accent : theme.border,
+                  },
+                ]}
                 onPress={() => {
                   setMode('signup');
                   setError(null);
@@ -144,16 +122,24 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
                 <Text
                   style={[
                     styles.segmentText,
-                    mode === 'signup' && styles.segmentTextActive,
+                    { color: mode === 'signup' ? theme.onAccent : theme.text },
                   ]}
                 >
-                  Create Account
+                  Create account
                 </Text>
               </Pressable>
               <Pressable
                 accessibilityRole="tab"
                 accessibilityState={{ selected: mode === 'signin' }}
-                style={[styles.segmentBtn, mode === 'signin' && styles.segmentActive]}
+                style={[
+                  styles.segmentBtn,
+                  {
+                    backgroundColor:
+                      mode === 'signin' ? theme.accent : theme.surfaceMuted,
+                    borderColor:
+                      mode === 'signin' ? theme.accent : theme.border,
+                  },
+                ]}
                 onPress={() => {
                   setMode('signin');
                   setError(null);
@@ -162,321 +148,208 @@ export function AuthScreen({ hasExistingAccounts, onAuthenticated }: Props) {
                 <Text
                   style={[
                     styles.segmentText,
-                    mode === 'signin' && styles.segmentTextActive,
+                    { color: mode === 'signin' ? theme.onAccent : theme.text },
                   ]}
                 >
-                  Sign In
+                  Sign in
                 </Text>
               </Pressable>
             </View>
 
             {mode === 'signup' && (
               <View style={styles.fieldGroup}>
-                <Text style={styles.label}>YOUR NAME</Text>
+                <Text style={[styles.label, { color: theme.textMuted }]}>
+                  NAME
+                </Text>
                 <TextInput
                   value={name}
                   onChangeText={setName}
-                  placeholder="e.g. Ermek"
-                  placeholderTextColor={colors.muted}
+                  placeholder="Your name"
+                  placeholderTextColor={theme.textMuted}
                   autoCapitalize="words"
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: theme.border,
+                      color: theme.text,
+                    },
+                  ]}
                 />
               </View>
             )}
 
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>EMAIL</Text>
+              <Text style={[styles.label, { color: theme.textMuted }]}>
+                EMAIL
+              </Text>
               <TextInput
                 value={email}
                 onChangeText={setEmail}
                 placeholder="you@example.com"
-                placeholderTextColor={colors.muted}
+                placeholderTextColor={theme.textMuted}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={styles.input}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
+                ]}
               />
             </View>
 
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>PASSWORD</Text>
-              <View style={styles.passwordWrap}>
+              <Text style={[styles.label, { color: theme.textMuted }]}>
+                PASSWORD
+              </Text>
+              <View
+                style={[
+                  styles.passwordWrap,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
                 <TextInput
                   value={password}
                   onChangeText={setPassword}
                   placeholder="At least 4 characters"
-                  placeholderTextColor={colors.muted}
+                  placeholderTextColor={theme.textMuted}
                   secureTextEntry={!showPassword}
                   autoCapitalize="none"
-                  style={styles.passwordInput}
+                  style={[styles.passwordInput, { color: theme.text }]}
                 />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                  accessibilityLabel={
+                    showPassword ? 'Hide password' : 'Show password'
+                  }
                   style={styles.eyeBtn}
                   onPress={() => setShowPassword((s) => !s)}
                 >
                   <Ionicons
                     name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                     size={20}
-                    color={colors.muted}
+                    color={theme.textMuted}
                   />
                 </Pressable>
               </View>
             </View>
 
             {error && (
-              <View style={styles.errorBox}>
-                <Ionicons name="alert-circle-outline" size={20} color={colors.red} />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            )}
-          </View>
-
-          {/* FREE AI PHOTO MODEL SETUP */}
-          <View style={styles.card}>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.aiHeader}
-              onPress={() => setShowAiPanel((v) => !v)}
-            >
-              <View style={styles.aiTitleRow}>
-                <Ionicons name="sparkles-outline" size={20} color={colors.purple} />
-                <Text style={styles.aiTitle}>Free AI Vision Setup (Photo → Cards)</Text>
-              </View>
-              <Ionicons
-                name={showAiPanel ? 'chevron-up' : 'chevron-down'}
-                size={20}
-                color={colors.muted}
-              />
-            </Pressable>
-
-            {showAiPanel && (
-              <View style={styles.aiBody}>
-                <Text style={styles.aiNote}>
-                  Your email & password unlock your app account, while free AI models (Gemini Free or OpenRouter Free) verify with a free \$0 API key.
-                </Text>
-
-                <View style={styles.providerRow}>
-                  <Pressable
-                    style={[
-                      styles.providerChip,
-                      aiProvider === 'gemini' && styles.providerChipActive,
-                    ]}
-                    onPress={() => {
-                      setAiProvider('gemini');
-                      setAiTestResult(null);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.providerText,
-                        aiProvider === 'gemini' && styles.providerTextActive,
-                      ]}
-                    >
-                      Gemini Free
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[
-                      styles.providerChip,
-                      aiProvider === 'openrouter' && styles.providerChipActive,
-                    ]}
-                    onPress={() => {
-                      setAiProvider('openrouter');
-                      setAiTestResult(null);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.providerText,
-                        aiProvider === 'openrouter' && styles.providerTextActive,
-                      ]}
-                    >
-                      OpenRouter Free
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <TextInput
-                  value={activeKey}
-                  onChangeText={(val) => {
-                    if (aiProvider === 'gemini') setGeminiKey(val);
-                    else setOpenRouterKey(val);
-                    setAiTestResult(null);
-                  }}
-                  placeholder={
-                    aiProvider === 'gemini'
-                      ? 'Paste free Gemini key (AIza...)'
-                      : 'Paste free OpenRouter key (sk-or-...)'
-                  }
-                  placeholderTextColor={colors.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={styles.input}
+              <View
+                style={[styles.errorBox, { backgroundColor: theme.dangerSoft }]}
+              >
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={20}
+                  color={theme.danger}
                 />
-
-                <View style={styles.aiActionsRow}>
-                  <Pressable
-                    style={styles.linkBtn}
-                    onPress={() =>
-                      Linking.openURL(
-                        aiProvider === 'gemini'
-                          ? 'https://aistudio.google.com/apikey'
-                          : 'https://openrouter.ai/keys'
-                      )
-                    }
-                  >
-                    <Ionicons name="open-outline" size={16} color={colors.purple} />
-                    <Text style={styles.linkBtnText}>Get free key</Text>
-                  </Pressable>
-
-                  <Pressable
-                    style={styles.verifyBtn}
-                    disabled={testingAi}
-                    onPress={handleTestAi}
-                  >
-                    {testingAi ? (
-                      <ActivityIndicator size="small" color={colors.purple} />
-                    ) : (
-                      <Ionicons name="checkmark-circle-outline" size={16} color={colors.purple} />
-                    )}
-                    <Text style={styles.verifyBtnText}>
-                      {testingAi ? 'Checking...' : 'Verify AI'}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {aiTestResult && (
-                  <View
-                    style={[
-                      styles.testBanner,
-                      aiTestResult.ok ? styles.testOk : styles.testFail,
-                    ]}
-                  >
-                    <Ionicons
-                      name={aiTestResult.ok ? 'checkmark-circle' : 'alert-circle'}
-                      size={18}
-                      color={aiTestResult.ok ? colors.green : colors.red}
-                    />
-                    <Text
-                      style={[
-                        styles.testBannerText,
-                        { color: aiTestResult.ok ? colors.green : colors.red },
-                      ]}
-                    >
-                      {aiTestResult.message}
-                    </Text>
-                  </View>
-                )}
+                <Text style={[styles.errorText, { color: theme.danger }]}>
+                  {error}
+                </Text>
               </View>
             )}
           </View>
 
           <Pressable
             accessibilityRole="button"
-            style={[styles.submitBtn, submitting && styles.btnDisabled]}
+            style={[
+              styles.submitBtn,
+              { backgroundColor: theme.accent },
+              submitting && styles.btnDisabled,
+            ]}
             disabled={submitting}
             onPress={handleSubmit}
           >
             {submitting ? (
-              <ActivityIndicator color={colors.white} />
+              <ActivityIndicator color={theme.onAccent} />
             ) : (
               <>
-                <Text style={styles.submitText}>
-                  {mode === 'signup' ? 'Create Account & Continue' : 'Sign In & Continue'}
+                <Text style={[styles.submitText, { color: theme.onAccent }]}>
+                  {mode === 'signup' ? 'Start studying' : 'Sign in'}
                 </Text>
-                <Ionicons name="arrow-forward" size={20} color={colors.white} />
+                <Ionicons
+                  name="arrow-forward"
+                  size={20}
+                  color={theme.onAccent}
+                />
               </>
             )}
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
+  safe: { flex: 1 },
   flex: { flex: 1 },
   scroll: {
-    padding: 24,
-    paddingBottom: 48,
-    maxWidth: 520,
+    padding: spacing.md,
+    paddingBottom: spacing.xxl,
+    maxWidth: 480,
     width: '100%',
     alignSelf: 'center',
+    justifyContent: 'center',
+    flexGrow: 1,
   },
-  header: { alignItems: 'center', marginBottom: 24, marginTop: 8 },
+  header: { alignItems: 'center', marginBottom: spacing.md },
   logoBox: {
     width: 64,
     height: 64,
-    borderRadius: 16,
-    backgroundColor: colors.purple,
+    borderRadius: radii.lg,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
+    marginBottom: spacing.sm,
   },
-  title: { color: colors.ink, fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
+  title: { ...typography.display },
   subtitle: {
-    color: colors.muted,
-    fontSize: 14,
-    lineHeight: 20,
+    ...typography.body,
     textAlign: 'center',
-    marginTop: 8,
-    maxWidth: 340,
+    marginTop: spacing.xs,
+    maxWidth: 320,
   },
   card: {
-    backgroundColor: colors.white,
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: radii.lg,
+    padding: spacing.sm,
     borderWidth: 1,
-    borderColor: colors.line,
-    marginBottom: 16,
+    marginBottom: spacing.sm,
   },
-  segmentRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
+  segmentRow: { flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm },
   segmentBtn: {
     flex: 1,
     minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: colors.paper,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  segmentActive: { backgroundColor: colors.purple, borderColor: colors.purple },
-  segmentText: { color: colors.ink, fontSize: 14, fontWeight: '700' },
-  segmentTextActive: { color: colors.white },
-  fieldGroup: { marginBottom: 16 },
-  label: {
-    color: colors.muted,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1,
-    marginBottom: 8,
-  },
+  segmentText: { ...typography.label },
+  fieldGroup: { marginBottom: spacing.sm },
+  label: { ...typography.caption, letterSpacing: 1, marginBottom: spacing.xs },
   input: {
+    ...typography.body,
     minHeight: 48,
-    backgroundColor: colors.paper,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: colors.ink,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
   },
   passwordWrap: {
     minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.paper,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    paddingLeft: 16,
+    borderRadius: radii.md,
+    paddingLeft: spacing.sm,
   },
-  passwordInput: { flex: 1, fontSize: 16, color: colors.ink, minHeight: 48 },
+  passwordInput: { ...typography.body, flex: 1, minHeight: 48 },
   eyeBtn: {
     minWidth: 48,
     minHeight: 48,
@@ -486,82 +359,20 @@ const styles = StyleSheet.create({
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.redPale,
-    borderRadius: 12,
-    padding: 12,
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    padding: spacing.sm,
   },
-  errorText: { color: colors.red, fontSize: 13, fontWeight: '600', flex: 1 },
-  aiHeader: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  aiTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
-  aiTitle: { color: colors.ink, fontSize: 15, fontWeight: '700' },
-  aiBody: { marginTop: 8, gap: 12 },
-  aiNote: { color: colors.muted, fontSize: 13, lineHeight: 19 },
-  providerRow: { flexDirection: 'row', gap: 8 },
-  providerChip: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  providerChipActive: { backgroundColor: colors.pale, borderColor: colors.purple },
-  providerText: { color: colors.muted, fontSize: 14, fontWeight: '700' },
-  providerTextActive: { color: colors.purple },
-  aiActionsRow: { flexDirection: 'row', gap: 8 },
-  linkBtn: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: colors.paper,
-    borderWidth: 1,
-    borderColor: colors.line,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  linkBtnText: { color: colors.purple, fontSize: 14, fontWeight: '700' },
-  verifyBtn: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: colors.pale,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  verifyBtnText: { color: colors.purple, fontSize: 14, fontWeight: '700' },
-  testBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    borderRadius: 12,
-  },
-  testOk: { backgroundColor: colors.greenPale },
-  testFail: { backgroundColor: colors.redPale },
-  testBannerText: { fontSize: 13, fontWeight: '600', flex: 1, lineHeight: 18 },
+  errorText: { ...typography.caption, flex: 1 },
   submitBtn: {
     minHeight: 56,
-    backgroundColor: colors.purple,
-    borderRadius: 16,
-    paddingHorizontal: 24,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    marginTop: 8,
+    gap: spacing.xs,
   },
   btnDisabled: { opacity: 0.6 },
-  submitText: { color: colors.white, fontSize: 16, fontWeight: '800' },
+  submitText: { ...typography.bodyStrong },
 });

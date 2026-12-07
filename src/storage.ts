@@ -108,6 +108,10 @@ const todayKey = getDateKey();
 
 export const defaultStats: ProfileStats = {
   displayName: 'Ermek',
+  joinedAt: todayKey,
+  coverPresetId: 'amber',
+  coverImageUrl: null,
+  avatarImageUrl: null,
   xp: 0,
   weeklyXp: 0,
   weekKey: getWeekKey(),
@@ -118,8 +122,15 @@ export const defaultStats: ProfileStats = {
   gems: 30,
   streakFreezes: 1,
   bestMatchCombo: 0,
+  bestQuizAccuracy: 0,
   totalMatchesCompleted: 0,
+  totalSessionsStarted: 0,
+  totalSessionsCompleted: 0,
+  totalCardsStudied: 0,
+  totalStudySeconds: 0,
   totalScansCompleted: 0,
+  activityByDate: {},
+  recentSessions: [],
   unlockedBadges: [],
   dailyQuests: createDailyQuests(todayKey),
   questsDate: todayKey,
@@ -164,6 +175,7 @@ export function getEnvAccessWebhookUrl(): string {
 
 export const defaultSettings: AppSettings = {
   appLanguage: 'English',
+  themePreference: 'dark',
   reviewBeforeSave: true,
   aiProvider: getEnvAiProxyUrl() ? 'proxy' : 'gemini',
   aiProxyUrl: getEnvAiProxyUrl(),
@@ -189,6 +201,7 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
       translation: c.translation,
       dueAt: typeof c.dueAt === 'number' ? c.dueAt : 0,
       interval: typeof c.interval === 'number' ? c.interval : 0,
+      ease: typeof c.ease === 'number' ? c.ease : 2.5,
       streak: typeof c.streak === 'number' ? c.streak : 0,
       mastery:
         typeof c.mastery === 'number'

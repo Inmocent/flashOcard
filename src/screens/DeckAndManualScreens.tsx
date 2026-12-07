@@ -1,307 +1,787 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useState } from 'react';
 import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { colors } from '../theme';
-import { Card, Deck } from '../types';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { radii, spacing, typography } from '../theme';
+import { Card, Deck, ThemePreference } from '../types';
 import { isCardDue } from '../utils/gamification';
+import { hapticSelection } from '../utils/haptics';
+import { Strings } from '../utils/i18n';
+import { speakTerm } from '../utils/speech';
+import { useAppTheme } from '../utils/useAppTheme';
 
 export function DeckScreen({
   deck,
   cards,
+  themePreference,
+  strings,
   onBack,
   onImportIntoDeck,
   onManual,
   onFlashcards,
   onMatch,
   onQuiz,
-  onShare,
+  onUpdateCard,
   onDeleteCard,
 }: {
   deck: Deck;
   cards: Card[];
+  themePreference: ThemePreference;
+  strings: Strings;
   onBack: () => void;
   onImportIntoDeck: () => void;
   onManual: () => void;
   onFlashcards: () => void;
   onMatch: () => void;
   onQuiz: () => void;
-  onShare: () => void;
+  onUpdateCard: (
+    cardId: string,
+    patch: { term: string; pronunciation?: string; translation: string }
+  ) => void;
   onDeleteCard: (cardId: string) => void;
 }) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+  const [editingCard, setEditingCard] = useState<Card | null>(null);
+  const [editTerm, setEditTerm] = useState('');
+  const [editPronunciation, setEditPronunciation] = useState('');
+  const [editTranslation, setEditTranslation] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
   const avgMastery = cards.length
     ? Math.round(cards.reduce((sum, c) => sum + (c.mastery ?? 0), 0) / cards.length)
     : 0;
   const dueCount = cards.filter((c) => isCardDue(c)).length;
 
+  const filteredCards = filterCards(cards, searchQuery);
+
+  function openEdit(card: Card) {
+    hapticSelection();
+    setEditingCard(card);
+    setEditTerm(card.term);
+    setEditPronunciation(card.pronunciation ?? '');
+    setEditTranslation(card.translation);
+  }
+
+  function saveEdit() {
+    if (!editingCard || !editTerm.trim() || !editTranslation.trim()) return;
+    onUpdateCard(editingCard.id, {
+      term: editTerm.trim(),
+      pronunciation: editPronunciation.trim() || undefined,
+      translation: editTranslation.trim(),
+    });
+    setEditingCard(null);
+  }
+
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.scroll}>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.topActions}>
-          <Pressable onPress={onBack}>
-            <Text style={styles.back}>‹  All decks</Text>
-          </Pressable>
-          <Pressable style={styles.sharePill} onPress={onShare}>
-            <Ionicons name="share-social-outline" size={16} color={colors.purple} />
-            <Text style={styles.sharePillText}>Share</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.backBtn}
+            onPress={onBack}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.accentText} />
+            <Text style={[styles.back, { color: theme.accentText }]}>
+              {strings.allDecksBack}
+            </Text>
           </Pressable>
         </View>
 
         <View style={styles.detailTitle}>
           <View style={[styles.deckBadge, { backgroundColor: deck.color }]}>
-            <Ionicons name="albums" size={22} color={colors.white} />
+            <Ionicons name="albums" size={24} color={theme.onAccent} />
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.heading}>{deck.title}</Text>
-            <Text style={styles.sub}>
-              {deck.language} · {cards.length} cards · {dueCount} due · {avgMastery}% mastery
+          <View style={styles.grow}>
+            <Text style={[styles.heading, { color: theme.text }]}>
+              {deck.title}
+            </Text>
+            <Text style={[styles.sub, { color: theme.textMuted }]}>
+              {deck.language} · {strings.cardsCount(cards.length)} ·{' '}
+              {strings.masteredPct(avgMastery)}
             </Text>
             {deck.bestMatchScore !== undefined && (
-              <Text style={styles.bestLine}>
-                🏆 Best Match: {deck.bestMatchScore} pts ({deck.bestMatchTimeSec ?? 0}s)
-              </Text>
+              <View style={styles.bestRow}>
+                <Ionicons name="trophy-outline" size={14} color={theme.accentText} />
+                <Text style={[styles.bestLine, { color: theme.accentText }]}>
+                  {deck.bestMatchScore} pts ({deck.bestMatchTimeSec ?? 0}s)
+                </Text>
+              </View>
             )}
           </View>
         </View>
 
-        <Pressable style={styles.bigButton} onPress={onFlashcards}>
+        <Pressable
+          accessibilityRole="button"
+          style={[styles.bigButton, { backgroundColor: theme.accent }]}
+          onPress={onFlashcards}
+        >
           <View>
-            <Text style={styles.bigButtonText}>Start Smart Review</Text>
-            <Text style={styles.bigButtonSub}>
-              {dueCount ? `${dueCount} due cards waiting` : 'Review all cards in this deck'}
+            <Text style={[styles.bigButtonText, { color: theme.onAccent }]}>
+              {strings.startReview}
+            </Text>
+            <Text style={[styles.bigButtonSub, { color: theme.onAccent }]}>
+              {strings.dueWaiting(dueCount)}
             </Text>
           </View>
-          <Ionicons name="arrow-forward" size={22} color={colors.white} />
+          <Ionicons name="arrow-forward" size={22} color={theme.onAccent} />
         </Pressable>
 
+        {/* INTERACTIVE MODE BUTTONS */}
         <View style={styles.modeRow}>
-          <Pressable style={styles.modeButton} onPress={onMatch}>
-            <Ionicons name="flash-outline" size={22} color={colors.orange} />
-            <Text style={styles.modeText}>Match Rush</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.modeButton,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+            onPress={onMatch}
+          >
+            <View
+              style={[styles.modeIconWrap, { backgroundColor: theme.warningSoft }]}
+            >
+              <Ionicons name="git-compare-outline" size={20} color={theme.warning} />
+            </View>
+            <Text style={[styles.modeText, { color: theme.text }]}>
+              {strings.matchMode}
+            </Text>
           </Pressable>
-          <Pressable style={styles.modeButton} onPress={onQuiz}>
-            <Ionicons name="help-circle-outline" size={22} color={colors.purple} />
-            <Text style={styles.modeText}>Quick Quiz</Text>
+
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.modeButton,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+            onPress={onQuiz}
+          >
+            <View
+              style={[styles.modeIconWrap, { backgroundColor: theme.accentSoft }]}
+            >
+              <Ionicons name="checkbox-outline" size={20} color={theme.accentText} />
+            </View>
+            <Text style={[styles.modeText, { color: theme.text }]}>
+              {strings.quizMode}
+            </Text>
           </Pressable>
-          <Pressable style={styles.modeButton} onPress={onImportIntoDeck}>
-            <Ionicons name="camera-outline" size={22} color={colors.green} />
-            <Text style={styles.modeText}>Scan / Import</Text>
+
+          <Pressable
+            accessibilityRole="button"
+            style={[
+              styles.modeButton,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+            onPress={onImportIntoDeck}
+          >
+            <View
+              style={[styles.modeIconWrap, { backgroundColor: theme.successSoft }]}
+            >
+              <Ionicons name="scan-outline" size={20} color={theme.success} />
+            </View>
+            <Text style={[styles.modeText, { color: theme.text }]}>
+              {strings.scanMode}
+            </Text>
           </Pressable>
         </View>
 
-        <Pressable style={styles.manualButton} onPress={onManual}>
-          <Ionicons name="create-outline" size={18} color={colors.purple} />
-          <Text style={styles.manualButtonText}>Add card manually</Text>
+        <Pressable
+          accessibilityRole="button"
+          style={[
+            styles.manualButton,
+            { backgroundColor: theme.accentSoft, borderColor: theme.accent },
+          ]}
+          onPress={onManual}
+        >
+          <Ionicons name="add-circle-outline" size={20} color={theme.accentText} />
+          <Text style={[styles.manualButtonText, { color: theme.accentText }]}>
+            {strings.addManualBtn}
+          </Text>
         </Pressable>
 
-        <Text style={styles.sectionTitle}>Cards in this deck ({cards.length})</Text>
-        {cards.length ? (
-          cards.map((card) => {
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {strings.cardsCount(cards.length)}
+          </Text>
+        </View>
+
+        {cards.length > 4 && (
+          <View
+            style={[
+              styles.searchBox,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="search-outline" size={18} color={theme.textMuted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={strings.searchCards}
+              placeholderTextColor={theme.textMuted}
+              style={[styles.searchInput, { color: theme.text }]}
+            />
+          </View>
+        )}
+
+        {filteredCards.length ? (
+          filteredCards.map((card) => {
             const due = isCardDue(card);
             return (
-              <View key={card.id} style={styles.card}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={styles.cardTerm}>{card.term}</Text>
+              <View
+                key={card.id}
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${card.term}`}
+                  style={styles.cardMainPress}
+                  onPress={() => openEdit(card)}
+                >
+                  <Text style={[styles.cardTerm, { color: theme.text }]}>
+                    {card.term}
+                  </Text>
                   {card.pronunciation ? (
-                    <Text style={styles.cardPronunciation}>{card.pronunciation}</Text>
+                    <Text
+                      style={[
+                        styles.cardPronunciation,
+                        { color: theme.accentText },
+                      ]}
+                    >
+                      {card.pronunciation}
+                    </Text>
                   ) : null}
-                  <Text style={styles.cardTranslation}>{card.translation}</Text>
+                  <Text style={[styles.cardTranslation, { color: theme.textMuted }]}>
+                    {card.translation}
+                  </Text>
                   <View style={styles.masteryRow}>
-                    <View style={styles.masteryTrack}>
+                    <View
+                      style={[
+                        styles.masteryTrack,
+                        { backgroundColor: theme.surfaceMuted },
+                      ]}
+                    >
                       <View
                         style={[
                           styles.masteryFill,
-                          { width: `${Math.min(100, card.mastery ?? 0)}%` },
+                          {
+                            width: `${Math.min(100, card.mastery ?? 0)}%`,
+                            backgroundColor: theme.success,
+                          },
                         ]}
                       />
                     </View>
-                    <Text style={styles.masteryText}>{card.mastery ?? 0}%</Text>
+                    <Text style={[styles.masteryText, { color: theme.textMuted }]}>
+                      {card.mastery ?? 0}%
+                    </Text>
+                    <Text
+                      style={[
+                        styles.dueBadgeText,
+                        { color: due ? theme.warning : theme.success },
+                      ]}
+                    >
+                      {due ? strings.dueNow(1).replace('1 ', '') : `${card.interval}d`}
+                    </Text>
                   </View>
-                </View>
-                <View style={styles.cardRight}>
-                  <Text style={due ? styles.cardDue : styles.cardState}>
-                    {due ? 'Due' : `${card.interval}d`}
-                  </Text>
-                  <Pressable onPress={() => onDeleteCard(card.id)} hitSlop={8}>
-                    <Ionicons name="trash-outline" size={16} color={colors.muted} />
+                </Pressable>
+
+                <View style={styles.cardActionsCol}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Pronounce ${card.term}`}
+                    style={styles.iconHit}
+                    onPress={() => {
+                      hapticSelection();
+                      speakTerm(card.term, 'English');
+                    }}
+                  >
+                    <Ionicons
+                      name="volume-medium-outline"
+                      size={20}
+                      color={theme.accentText}
+                    />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${card.term}`}
+                    style={styles.iconHit}
+                    onPress={() => onDeleteCard(card.id)}
+                  >
+                    <Ionicons
+                      name="trash-outline"
+                      size={18}
+                      color={theme.textMuted}
+                    />
                   </Pressable>
                 </View>
               </View>
             );
           })
         ) : (
-          <Text style={styles.sub}>
-            No cards yet. Scan a photo or add cards manually to start studying.
+          <Text style={[styles.sub, { color: theme.textMuted }]}>
+            {cards.length ? strings.noCardsMatch : strings.noCardsYet}
           </Text>
         )}
       </ScrollView>
-    </SafeAreaView>
+
+      <Modal
+        visible={Boolean(editingCard)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditingCard(null)}
+      >
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+          <View
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: theme.surface,
+                paddingBottom: spacing.md + insets.bottom,
+              },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              Edit card
+            </Text>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              TERM
+            </Text>
+            <TextInput
+              value={editTerm}
+              onChangeText={setEditTerm}
+              placeholder="Term"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              PRONUNCIATION
+            </Text>
+            <TextInput
+              value={editPronunciation}
+              onChangeText={setEditPronunciation}
+              placeholder="[IPA]"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              TRANSLATION
+            </Text>
+            <TextInput
+              value={editTranslation}
+              onChangeText={setEditTranslation}
+              placeholder="Translation"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.modalCancel, { backgroundColor: theme.surfaceMuted }]}
+                onPress={() => setEditingCard(null)}
+              >
+                <Text style={[styles.modalCancelText, { color: theme.text }]}>
+                  {strings.cancel}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.modalSave, { backgroundColor: theme.accent }]}
+                onPress={saveEdit}
+              >
+                <Text style={[styles.modalSaveText, { color: theme.onAccent }]}>
+                  Save
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+function filterCards(cards: Card[], query: string): Card[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return cards;
+  return cards.filter(
+    (c) =>
+      c.term.toLowerCase().includes(q) ||
+      c.translation.toLowerCase().includes(q) ||
+      (c.pronunciation ?? '').toLowerCase().includes(q)
   );
 }
 
 export function ManualCardScreen({
   deck,
   term,
+  pronunciation,
   translation,
+  themePreference,
+  strings,
   onBack,
   onTerm,
+  onPronunciation,
   onTranslation,
   onSave,
 }: {
   deck: Deck;
   term: string;
+  pronunciation: string;
   translation: string;
+  themePreference: ThemePreference;
+  strings: Strings;
   onBack: () => void;
   onTerm: (value: string) => void;
+  onPronunciation: (value: string) => void;
   onTranslation: (value: string) => void;
   onSave: () => void;
 }) {
+  const theme = useAppTheme(themePreference);
+  const insets = useSafeAreaInsets();
+
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <Pressable onPress={onBack}>
-          <Text style={styles.back}>‹  Back to {deck.title}</Text>
-        </Pressable>
-        <Text style={styles.heading}>Add vocabulary</Text>
-        <Text style={styles.sub}>
-          Create a card with a term and its translation or definition.
-        </Text>
-        <View style={styles.manualForm}>
-          <Text style={styles.fieldLabel}>WORD OR TERM</Text>
-          <TextInput
-            autoFocus
-            value={term}
-            onChangeText={onTerm}
-            placeholder="e.g. Resilience"
-            placeholderTextColor={colors.muted}
-            style={styles.manualInput}
-          />
-          <Text style={styles.fieldLabel}>DEFINITION / TRANSLATION</Text>
-          <TextInput
-            multiline
-            value={translation}
-            onChangeText={onTranslation}
-            placeholder="e.g. Устойчивость"
-            placeholderTextColor={colors.muted}
-            style={[styles.manualInput, styles.definitionInput]}
-          />
-        </View>
-        <Pressable style={styles.bigButton} onPress={onSave}>
-          <Text style={styles.bigButtonText}>Save Card</Text>
-          <Ionicons name="checkmark" size={20} color={colors.white} />
-        </Pressable>
-      </ScrollView>
-    </SafeAreaView>
+    <View
+      style={[
+        styles.safe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <KeyboardAvoidingView
+        style={styles.grow}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Pressable
+            accessibilityRole="button"
+            style={styles.backBtn}
+            onPress={onBack}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.accentText} />
+            <Text style={[styles.back, { color: theme.accentText }]}>
+              {deck.title}
+            </Text>
+          </Pressable>
+          <Text style={[styles.heading, { color: theme.text }]}>
+            {strings.addManualBtn}
+          </Text>
+          <View
+            style={[
+              styles.manualForm,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              TERM
+            </Text>
+            <TextInput
+              autoFocus
+              value={term}
+              onChangeText={onTerm}
+              placeholder="Resilience"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              PRONUNCIATION (OPTIONAL)
+            </Text>
+            <TextInput
+              value={pronunciation}
+              onChangeText={onPronunciation}
+              placeholder="[rɪˈzɪlɪəns]"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              TRANSLATION
+            </Text>
+            <TextInput
+              multiline
+              value={translation}
+              onChangeText={onTranslation}
+              placeholder="Төзімділік"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.manualInput,
+                styles.definitionInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.bigButton, { backgroundColor: theme.accent }]}
+            onPress={onSave}
+          >
+            <Text style={[styles.bigButtonText, { color: theme.onAccent }]}>
+              Save
+            </Text>
+            <Ionicons name="checkmark" size={20} color={theme.onAccent} />
+          </Pressable>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.paper },
-  scroll: { padding: 20, paddingBottom: 60, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  topActions: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  back: { color: colors.purple, fontWeight: '800', fontSize: 15 },
-  sharePill: {
+  safe: { flex: 1 },
+  grow: { flex: 1 },
+  scroll: {
+    padding: spacing.sm,
+    paddingBottom: spacing.xxl,
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  topActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+    marginBottom: spacing.xs,
+  },
+  backBtn: {
+    minHeight: 48,
+    minWidth: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.pale,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 16,
+    gap: 4,
   },
-  sharePillText: { color: colors.purple, fontWeight: '800', fontSize: 13 },
-  detailTitle: { flexDirection: 'row', alignItems: 'center', marginBottom: 20 },
+  back: { ...typography.label },
+  detailTitle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
   deckBadge: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
+    width: 48,
+    height: 48,
+    borderRadius: radii.lg,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
+    marginRight: spacing.sm,
   },
-  heading: { color: colors.ink, fontSize: 25, fontWeight: '800', letterSpacing: -0.5 },
-  sub: { color: colors.muted, fontSize: 13, marginTop: 4 },
-  bestLine: { color: colors.orange, fontSize: 12, fontWeight: '800', marginTop: 4 },
+  heading: { ...typography.title },
+  sub: { ...typography.caption, marginTop: 4 },
+  bestRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+  },
+  bestLine: { ...typography.numeric },
   bigButton: {
-    backgroundColor: colors.purple,
-    borderRadius: 17,
-    padding: 17,
+    minHeight: 56,
+    borderRadius: radii.lg,
+    padding: spacing.sm,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  bigButtonText: { color: colors.white, fontWeight: '800', fontSize: 16 },
-  bigButtonSub: { color: '#DCD8FF', fontSize: 12, marginTop: 2 },
-  modeRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  bigButtonText: { ...typography.bodyStrong },
+  bigButtonSub: { ...typography.caption, opacity: 0.9, marginTop: 2 },
+  modeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs },
   modeButton: {
     flex: 1,
-    backgroundColor: colors.white,
+    minHeight: 72,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 16,
-    paddingVertical: 14,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.xs,
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
   },
-  modeText: { color: colors.ink, fontWeight: '800', fontSize: 12 },
+  modeIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeText: { ...typography.caption },
   manualButton: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    backgroundColor: colors.pale,
-    borderRadius: 14,
-    padding: 13,
-    marginTop: 11,
-  },
-  manualButtonText: { color: colors.purple, fontWeight: '800', fontSize: 13 },
-  sectionTitle: { color: colors.ink, fontWeight: '800', fontSize: 17, marginTop: 22, marginBottom: 12 },
-  card: {
-    backgroundColor: colors.white,
-    borderRadius: 15,
-    padding: 15,
-    marginBottom: 9,
+    gap: spacing.xs,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.line,
+    marginTop: spacing.xs,
+  },
+  manualButtonText: { ...typography.label },
+  sectionHeaderRow: {
+    marginTop: spacing.md,
+    marginBottom: spacing.xs,
+  },
+  sectionTitle: { ...typography.heading },
+  searchBox: {
+    minHeight: 48,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  searchInput: { ...typography.body, flex: 1, minHeight: 48 },
+  card: {
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    marginBottom: spacing.xs,
+    borderWidth: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  cardTerm: { color: colors.ink, fontWeight: '800', fontSize: 15, marginBottom: 2 },
-  cardPronunciation: { color: colors.purple, fontSize: 12, fontWeight: '600', marginBottom: 2 },
-  cardTranslation: { color: colors.muted, fontSize: 13 },
-  masteryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
-  masteryTrack: { flex: 1, maxWidth: 120, height: 5, backgroundColor: colors.line, borderRadius: 4, overflow: 'hidden' },
-  masteryFill: { height: '100%', backgroundColor: colors.green },
-  masteryText: { color: colors.muted, fontSize: 10, fontWeight: '700' },
-  cardRight: { alignItems: 'flex-end', gap: 10 },
-  cardDue: { color: colors.orange, fontSize: 11, fontWeight: '800' },
-  cardState: { color: colors.green, fontSize: 11, fontWeight: '800' },
+  cardMainPress: { flex: 1, paddingRight: spacing.xs },
+  cardTerm: { ...typography.bodyStrong },
+  cardPronunciation: { ...typography.caption, marginTop: 2 },
+  cardTranslation: { ...typography.label, marginTop: 4 },
+  masteryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  masteryTrack: {
+    flex: 1,
+    maxWidth: 120,
+    height: 6,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+  },
+  masteryFill: { height: '100%' },
+  masteryText: { ...typography.numeric },
+  dueBadgeText: { ...typography.caption },
+  cardActionsCol: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  iconHit: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   manualForm: {
-    backgroundColor: colors.white,
-    borderRadius: 18,
-    padding: 16,
-    marginTop: 18,
-    marginBottom: 16,
+    borderRadius: radii.lg,
+    padding: spacing.sm,
+    marginTop: spacing.sm,
+    marginBottom: spacing.sm,
     borderWidth: 1,
-    borderColor: colors.line,
   },
-  fieldLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.2, marginBottom: 8 },
+  fieldLabel: {
+    ...typography.caption,
+    letterSpacing: 1,
+    marginBottom: spacing.xs,
+  },
   manualInput: {
-    backgroundColor: colors.paper,
+    ...typography.body,
+    minHeight: 48,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    padding: 13,
-    fontSize: 15,
-    color: colors.ink,
-    marginBottom: 14,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.sm,
   },
-  definitionInput: { minHeight: 100, textAlignVertical: 'top' },
+  definitionInput: { minHeight: 96, textAlignVertical: 'top' },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
+    padding: spacing.md,
+    maxWidth: 640,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  modalTitle: { ...typography.title, marginBottom: spacing.sm },
+  modalActions: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs },
+  modalCancel: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelText: { ...typography.label },
+  modalSave: {
+    flex: 1.4,
+    minHeight: 48,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSaveText: { ...typography.label },
 });

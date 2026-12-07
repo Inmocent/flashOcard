@@ -1,19 +1,42 @@
 {
   "expo": {
-    "name": "Flashcard",
+    "name": "FLashCard",
     "slug": "flashcard",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "splash": {
-      "backgroundColor": "#F7F8FC"
+      "backgroundColor": "#323437"
+    },
+    "android": {
+      "package": "com.inmocent.flashcard",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#323437"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
     },
     "assetBundlePatterns": [
       "**/*"
     ],
     "plugins": [
       "expo-sqlite",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow FLashCard to scan vocabulary notes with your camera."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow FLashCard to pick photos of notes and profile images from your gallery."
+        }
+      ]
     ]
   }
 }

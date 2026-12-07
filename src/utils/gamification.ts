@@ -4,6 +4,7 @@ import {
   GroupPeer,
   ProfileStats,
   QuestKind,
+  SessionRecord,
 } from '../types';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -348,19 +349,56 @@ export function calculateLevel(xp: number): {
   return { level, inLevelXp, levelSpan, progressPct };
 }
 
-export function scheduleCard(card: Card, remembered: boolean, now = Date.now()): Card {
-  const interval = remembered
-    ? Math.max(1, card.interval === 0 ? 1 : card.interval * 2)
-    : 0;
-  const masteryDelta = remembered ? 25 : -15;
+export type RecallGrade = 'again' | 'hard' | 'good';
+
+const MIN_EASE = 1.5;
+const DEFAULT_EASE = 2.5;
+const MAX_INTERVAL_DAYS = 180;
+
+export function nextIntervalDays(card: Card, grade: RecallGrade): number {
+  const ease = Math.max(MIN_EASE, card.ease ?? DEFAULT_EASE);
+  if (grade === 'again') return 0;
+  if (grade === 'hard') {
+    if (card.interval === 0) return 1;
+    return Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(card.interval * 1.2)));
+  }
+  if (card.interval === 0) return 1;
+  if (card.interval === 1) return 3;
+  return Math.min(MAX_INTERVAL_DAYS, Math.max(2, Math.round(card.interval * ease)));
+}
+
+export function scheduleCard(
+  card: Card,
+  gradeOrRemembered: RecallGrade | boolean,
+  now = Date.now()
+): Card {
+  const grade: RecallGrade =
+    typeof gradeOrRemembered === 'boolean'
+      ? gradeOrRemembered
+        ? 'good'
+        : 'again'
+      : gradeOrRemembered;
+
+  const currentEase = Math.max(MIN_EASE, card.ease ?? DEFAULT_EASE);
+  const nextEase =
+    grade === 'again'
+      ? Math.max(MIN_EASE, Number((currentEase - 0.2).toFixed(2)))
+      : grade === 'hard'
+      ? Math.max(MIN_EASE, Number((currentEase - 0.1).toFixed(2)))
+      : Math.min(3.0, Number((currentEase + 0.05).toFixed(2)));
+
+  const interval = nextIntervalDays(card, grade);
+  const masteryDelta = grade === 'good' ? 25 : grade === 'hard' ? 12 : -15;
   const nextMastery = Math.max(0, Math.min(100, (card.mastery ?? 0) + masteryDelta));
+
   return {
     ...card,
     interval,
-    streak: remembered ? card.streak + 1 : 0,
+    ease: nextEase,
+    streak: grade === 'again' ? 0 : card.streak + 1,
     mastery: nextMastery,
-    lapses: (card.lapses ?? 0) + (remembered ? 0 : 1),
-    dueAt: remembered ? now + interval * DAY_MS : now + 10 * 60 * 1000,
+    lapses: (card.lapses ?? 0) + (grade === 'again' ? 1 : 0),
+    dueAt: grade === 'again' ? now + 10 * 60 * 1000 : now + interval * DAY_MS,
   };
 }
 
@@ -370,14 +408,20 @@ export function boostCardFromGame(card: Card, correct: boolean, now = Date.now()
     Math.min(100, (card.mastery ?? 0) + (correct ? 12 : -8))
   );
   const nextStreak = correct ? card.streak + 1 : 0;
-  const nextInterval = correct ? Math.max(1, card.interval || 1) : 0;
+  const nextInterval = correct
+    ? Math.min(MAX_INTERVAL_DAYS, Math.max(1, card.interval || 1))
+    : 0;
   return {
     ...card,
     mastery: nextMastery,
     streak: nextStreak,
     interval: nextInterval,
     lapses: (card.lapses ?? 0) + (correct ? 0 : 1),
-    dueAt: correct && isCardDue(card, now) ? now + DAY_MS : card.dueAt,
+    dueAt: correct
+      ? isCardDue(card, now)
+        ? now + nextInterval * DAY_MS
+        : card.dueAt
+      : now + 10 * 60 * 1000,
   };
 }
 
@@ -450,5 +494,289 @@ export function decodeGroupScoreCode(raw: string): GroupPeer {
     bestCombo:
       typeof obj.bestCombo === 'number' ? Math.max(0, Math.round(obj.bestCombo)) : 0,
     updatedAt: getDateKey(),
+  };
+}
+
+/**
+ * Failure weight for the cross-deck Smart Weak-Words Quiz.
+ * Cards failed 6-7+ times get ~30x higher selection priority than mastered cards.
+ */
+export function cardFailureWeight(card: Card): number {
+  const lapses = Math.max(0, card.lapses ?? 0);
+  const mastery = Math.max(0, Math.min(100, card.mastery ?? 0));
+  const lowMasteryBoost = mastery < 60 ? Math.ceil((60 - mastery) / 15) : 0;
+  return 1 + lapses * 5 + lowMasteryBoost;
+}
+
+export function buildWeightedWeakQuiz(
+  allCards: Card[],
+  limit = 10,
+  rng: () => number = Math.random
+): Card[] {
+  if (allCards.length === 0 || limit <= 0) return [];
+  const pool = allCards.map((card) => ({
+    card,
+    weight: cardFailureWeight(card),
+  }));
+
+  const targetCount = Math.min(limit, pool.length);
+  const selected: Card[] = [];
+
+  for (let n = 0; n < targetCount; n += 1) {
+    const totalWeight = pool.reduce((sum, item) => sum + item.weight, 0);
+    let pick = rng() * totalWeight;
+    let chosenIdx = pool.length - 1;
+    for (let i = 0; i < pool.length; i += 1) {
+      pick -= pool[i].weight;
+      if (pick <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    selected.push(pool[chosenIdx].card);
+    pool.splice(chosenIdx, 1);
+  }
+
+  return selected;
+}
+
+export type WeekDayBadge = {
+  key: string;
+  label: string;
+  completed: boolean;
+  isToday: boolean;
+};
+
+const SHORT_WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
+
+export function getRecentWeekStrip(
+  lastActiveDate: string | null,
+  dailyStreak: number,
+  now = new Date()
+): WeekDayBadge[] {
+  const todayKey = getDateKey(now);
+  const activeToday = lastActiveDate === todayKey;
+  const activeCount = Math.max(0, dailyStreak);
+
+  const days: WeekDayBadge[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - offset);
+    const key = getDateKey(d);
+    const isToday = offset === 0;
+    // If active today with streak N, days 0..(N-1) ago are completed.
+    // If active yesterday with streak N, days 1..N ago are completed.
+    const completed = activeToday
+      ? offset < activeCount
+      : lastActiveDate === getYesterdayKey(now)
+      ? offset >= 1 && offset <= activeCount
+      : false;
+    days.push({
+      key,
+      label: SHORT_WEEKDAYS[d.getDay()],
+      completed,
+      isToday,
+    });
+  }
+  return days;
+}
+
+export type HeatmapCell = {
+  key: string;
+  count: number;
+  level: 0 | 1 | 2 | 3 | 4;
+  isToday: boolean;
+  label: string;
+};
+
+export type HeatmapWeekColumn = {
+  weekIndex: number;
+  monthLabel: string | null;
+  days: HeatmapCell[];
+};
+
+const SHORT_MONTHS = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+] as const;
+
+function parseDateKeyLocal(key: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key.trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getMondayOfWeek(d: Date): Date {
+  const res = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0, 0);
+  const dow = (res.getDay() + 6) % 7; // Mon=0 .. Sun=6
+  res.setDate(res.getDate() - dow);
+  return res;
+}
+
+export function buildHeatmapMatrix(
+  activityByDate: Record<string, number>,
+  weeks = 12,
+  now = new Date(),
+  startDateKey?: string
+): HeatmapWeekColumn[] {
+  const todayKey = getDateKey(now);
+  const todayMid = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+  const todayMonday = getMondayOfWeek(todayMid);
+
+  // Rolling N-week start if history spans longer than N weeks.
+  const rollingStartMonday = new Date(todayMonday);
+  rollingStartMonday.setDate(todayMonday.getDate() - (weeks - 1) * 7);
+
+  // Anchor left column (col 0) to the user's earliest activity / join date so streaks grow left -> right.
+  let earliest = todayMid;
+  const candidateKeys: string[] = [];
+  if (startDateKey) candidateKeys.push(startDateKey);
+  for (const [k, count] of Object.entries(activityByDate)) {
+    if (count > 0) candidateKeys.push(k);
+  }
+  for (const key of candidateKeys) {
+    const parsed = parseDateKeyLocal(key);
+    if (parsed && parsed.getTime() < earliest.getTime()) {
+      earliest = parsed;
+    }
+  }
+
+  const earliestMonday = getMondayOfWeek(earliest);
+  const start =
+    earliestMonday.getTime() > rollingStartMonday.getTime()
+      ? earliestMonday
+      : rollingStartMonday;
+
+  const columns: HeatmapWeekColumn[] = [];
+  let prevMonth = -1;
+
+  for (let w = 0; w < weeks; w += 1) {
+    const colStart = new Date(start);
+    colStart.setDate(start.getDate() + w * 7);
+    const month = colStart.getMonth();
+    const monthLabel = month !== prevMonth ? SHORT_MONTHS[month] : null;
+    prevMonth = month;
+
+    const days: HeatmapCell[] = [];
+    for (let r = 0; r < 7; r += 1) {
+      const cellDate = new Date(colStart);
+      cellDate.setDate(colStart.getDate() + r);
+      const key = getDateKey(cellDate);
+      const isFuture = cellDate.getTime() > todayMid.getTime() && key !== todayKey;
+      const count = isFuture ? 0 : Math.max(0, activityByDate[key] ?? 0);
+      const level: 0 | 1 | 2 | 3 | 4 =
+        count === 0 ? 0 : count <= 4 ? 1 : count <= 10 ? 2 : count <= 20 ? 3 : 4;
+
+      days.push({
+        key,
+        count,
+        level,
+        isToday: key === todayKey,
+        label: `${SHORT_MONTHS[cellDate.getMonth()]} ${cellDate.getDate()}`,
+      });
+    }
+
+    columns.push({ weekIndex: w, monthLabel, days });
+  }
+
+  return columns;
+}
+
+export function incrementDailyActivity(
+  stats: ProfileStats,
+  count = 1,
+  now = new Date()
+): ProfileStats {
+  const dayKey = getDateKey(now);
+  const prevActivity = stats.activityByDate ?? {};
+  const nextDayCount = (prevActivity[dayKey] ?? 0) + Math.max(1, count);
+  return {
+    ...stats,
+    activityByDate: {
+      ...prevActivity,
+      [dayKey]: nextDayCount,
+    },
+  };
+}
+
+export function formatStudyDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(
+    2,
+    '0'
+  )}:${String(secs).padStart(2, '0')}`;
+}
+
+export function recordSessionActivity(
+  stats: ProfileStats,
+  params: {
+    mode: 'match' | 'flashcards' | 'quiz';
+    deckTitle: string;
+    score: number;
+    accuracy: number;
+    cardsCount: number;
+    durationSec: number;
+    xpEarned: number;
+    skipHeatmapIncrement?: boolean;
+  },
+  now = new Date()
+): ProfileStats {
+  const dayKey = getDateKey(now);
+  const prevActivity = stats.activityByDate ?? {};
+  const nextDayCount = params.skipHeatmapIncrement
+    ? prevActivity[dayKey] ?? 0
+    : (prevActivity[dayKey] ?? 0) + Math.max(1, params.cardsCount);
+
+  const entry: SessionRecord = {
+    id: makeId(),
+    mode: params.mode,
+    deckTitle: params.deckTitle,
+    score: params.score,
+    accuracy: params.accuracy,
+    cardsCount: params.cardsCount,
+    durationSec: params.durationSec,
+    xpEarned: params.xpEarned,
+    dateIso: now.toISOString(),
+  };
+
+  return {
+    ...stats,
+    totalSessionsStarted: (stats.totalSessionsStarted ?? 0) + 1,
+    totalSessionsCompleted: (stats.totalSessionsCompleted ?? 0) + 1,
+    totalCardsStudied: (stats.totalCardsStudied ?? 0) + Math.max(0, params.cardsCount),
+    totalStudySeconds: (stats.totalStudySeconds ?? 0) + Math.max(0, params.durationSec),
+    bestQuizAccuracy:
+      params.mode === 'quiz'
+        ? Math.max(stats.bestQuizAccuracy ?? 0, params.accuracy)
+        : stats.bestQuizAccuracy ?? 0,
+    activityByDate: params.skipHeatmapIncrement
+      ? prevActivity
+      : {
+          ...prevActivity,
+          [dayKey]: nextDayCount,
+        },
+    recentSessions: [entry, ...(stats.recentSessions ?? [])].slice(0, 20),
   };
 }

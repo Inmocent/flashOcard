@@ -5,7 +5,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   Share,
   StyleSheet,
@@ -13,7 +12,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme';
+import { useAppTheme } from '../utils/useAppTheme';
 import { Card, Deck } from '../types';
 import {
   decodeDeckShareCode,
@@ -208,6 +209,8 @@ export function PinLockScreen({
   displayName: string;
   onUnlock: () => void;
 }) {
+  const theme = useAppTheme();
+  const insets = useSafeAreaInsets();
   const [entered, setEntered] = useState('');
   const [error, setError] = useState(false);
 
@@ -222,8 +225,22 @@ export function PinLockScreen({
   }
 
   return (
-    <SafeAreaView style={styles.pinSafe}>
-      <View style={styles.pinCard}>
+    <View
+      style={[
+        styles.pinSafe,
+        {
+          backgroundColor: theme.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.pinCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
         <View style={styles.pinCircle}>
           <Ionicons name="lock-closed" size={30} color={colors.purple} />
         </View>
@@ -253,7 +270,7 @@ export function PinLockScreen({
           <Text style={styles.primaryBtnText}>Unlock</Text>
         </Pressable>
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
