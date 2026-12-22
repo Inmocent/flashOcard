@@ -42,6 +42,12 @@ import { QuestsAndLeagueScreen } from './src/screens/QuestsAndLeagueScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { FlashcardsScreen, QuizScreen } from './src/screens/StudyScreens';
 import {
+  analyzeSourceWithGemini,
+  analyzeSourceWithProxy,
+  CardExplanationResult,
+  explainCardWithAi,
+} from './src/services/scanner';
+import {
   defaultSettings,
   defaultStats,
   loadAppState,
@@ -60,9 +66,13 @@ import {
   AuthUser,
   Card,
   Deck,
+  DeckSource,
+  DeckType,
   Language,
   ProfileStats,
+  ScanReport,
   Screen,
+  SourceKind,
   Tab,
   ThemePreference,
 } from './src/types';
@@ -124,11 +134,18 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
 
   const [decks, setDecks] = useState<Deck[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
+  const [sources, setSources] = useState<DeckSource[]>([]);
   const [stats, setStats] = useState<ProfileStats>(defaultStats);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
 
   const [selectedDeckId, setSelectedDeckId] = useState<string>('');
   const [importInitialMode, setImportInitialMode] = useState<'new' | 'existing'>('new');
+  const [pendingImportReport, setPendingImportReport] = useState<ScanReport | null>(
+    null
+  );
+  const [extractingSourceId, setExtractingSourceId] = useState<string | null>(
+    null
+  );
   const [deckSearch, setDeckSearch] = useState('');
 
   const [showDeckForm, setShowDeckForm] = useState(false);
@@ -161,6 +178,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
     const loaded = await loadAppState(user);
     setDecks(loaded.decks);
     setCards(loaded.cards);
+    setSources(loaded.sources ?? []);
     setStats(loaded.stats);
     setSettings(loaded.settings);
     setSelectedDeckId(loaded.decks[0]?.id ?? '');
@@ -181,8 +199,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
 
   useEffect(() => {
     if (!hydrated || !authUser) return;
-    saveAppState({ decks, cards, stats, settings }, authUser);
-  }, [hydrated, authUser, decks, cards, stats, settings]);
+    saveAppState({ decks, cards, sources, stats, settings }, authUser);
+  }, [hydrated, authUser, decks, cards, sources, stats, settings]);
 
   // Android hardware back button handling so pressing Back never exits mid-session.
   useEffect(() => {
@@ -242,6 +260,10 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
     () => cards.filter((c) => c.deckId === selectedDeckId),
     [cards, selectedDeckId]
   );
+  const selectedDeckSources = useMemo(
+    () => sources.filter((s) => s.deckId === selectedDeckId),
+    [sources, selectedDeckId]
+  );
   const dueCards = useMemo(() => cards.filter((c) => isCardDue(c)), [cards]);
   const weakCardsCount = useMemo(
     () => cards.filter((c) => (c.mastery ?? 0) < 60 || (c.lapses ?? 0) > 0).length,
@@ -291,6 +313,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
 
   const beginImport = useCallback((mode: 'new' | 'existing') => {
     hapticSelection();
+    setPendingImportReport(null);
     setImportInitialMode(mode);
     setScreen('import');
   }, []);
@@ -301,11 +324,23 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
       existingDeckId: string;
       newDeckTitle: string;
       newDeckLanguage: Language;
+      newDeckType: DeckType;
       newDeckColor: string;
+      sourceMeta?: {
+        kind: SourceKind;
+        title: string;
+        url?: string;
+        summary: string;
+        extractedText: string;
+      };
       cardsToAdd: Array<{
         term: string;
         pronunciation?: string;
         translation: string;
+        translationRu?: string;
+        translationKz?: string;
+        context?: string;
+        topic?: string;
         matchText?: string;
         quizDistractors?: string[];
       }>;
@@ -318,10 +353,28 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           id: targetId,
           title: params.newDeckTitle,
           language: params.newDeckLanguage,
+          deckType: params.newDeckType,
           color: params.newDeckColor,
           createdAt: 'today',
         };
         setDecks((prev) => [newDeck, ...prev]);
+      }
+
+      let createdSourceId: string | undefined;
+      if (params.sourceMeta) {
+        createdSourceId = makeId();
+        const newSource: DeckSource = {
+          id: createdSourceId,
+          deckId: targetId,
+          kind: params.sourceMeta.kind,
+          title: params.sourceMeta.title,
+          url: params.sourceMeta.url,
+          summary: params.sourceMeta.summary,
+          extractedText: params.sourceMeta.extractedText.slice(0, 24000),
+          cardCount: params.cardsToAdd.length,
+          createdAt: getDateKey(),
+        };
+        setSources((prev) => [newSource, ...prev]);
       }
 
       const newCards: Card[] = params.cardsToAdd.map((item) => ({
@@ -330,6 +383,12 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
         term: item.term,
         pronunciation: item.pronunciation,
         translation: item.translation,
+        translationRu: item.translationRu,
+        translationKz: item.translationKz,
+        context: item.context,
+        topic: item.topic,
+        sourceId: createdSourceId,
+        sourceTitle: params.sourceMeta?.title,
         matchText: item.matchText,
         quizDistractors: item.quizDistractors,
         dueAt: 0,
@@ -342,6 +401,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
 
       const nextCards = [...cards, ...newCards];
       setCards(nextCards);
+      setPendingImportReport(null);
       setStats((prev) => {
         const progressed = awardXp(
           { ...prev, totalScansCompleted: prev.totalScansCompleted + 1 },
@@ -354,6 +414,107 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
       setScreen('deck');
     },
     [cards, applyBadgeCheck]
+  );
+
+  const handleDeleteSource = useCallback((sourceId: string) => {
+    setSources((prev) => prev.filter((s) => s.id !== sourceId));
+  }, []);
+
+  const handleExtractMoreFromSource = useCallback(
+    async (src: DeckSource) => {
+      if (!src.extractedText.trim() || extractingSourceId) return;
+      const deckObj = decks.find((d) => d.id === src.deckId);
+      const deckCards = cards.filter((c) => c.deckId === src.deckId);
+      const mode: DeckType = deckObj?.deckType || 'terminology';
+      setExtractingSourceId(src.id);
+      try {
+        const hasProxy = settings.aiProxyUrl.trim().length > 0;
+        const hasGemini = settings.geminiApiKey.trim().length > 0;
+        let nextReport: ScanReport;
+        if (hasProxy && (settings.aiProvider === 'proxy' || !hasGemini)) {
+          nextReport = await analyzeSourceWithProxy({
+            sourceKind: 'text',
+            extractionMode: mode,
+            grounding: 'strict',
+            text: src.extractedText,
+            fileName: src.title,
+            proxyUrl: settings.aiProxyUrl,
+            userEmail: authUser?.email,
+            userName: authUser?.name,
+            existingCards: deckCards,
+          });
+        } else if (hasGemini) {
+          nextReport = await analyzeSourceWithGemini({
+            sourceKind: 'text',
+            extractionMode: mode,
+            grounding: 'strict',
+            text: src.extractedText,
+            fileName: src.title,
+            geminiApiKey: settings.geminiApiKey,
+            existingCards: deckCards,
+          });
+        } else {
+          Alert.alert(
+            'AI not configured',
+            'Connect Managed AI Proxy or a Gemini key in Settings.'
+          );
+          return;
+        }
+        nextReport.sourceKind = src.kind;
+        nextReport.sourceTitle = src.title;
+        nextReport.sourceUrl = src.url;
+        setPendingImportReport(nextReport);
+        setImportInitialMode('existing');
+        setSelectedDeckId(src.deckId);
+        setScreen('import');
+      } catch (err) {
+        Alert.alert(
+          'Could not extract more terms',
+          err instanceof Error ? err.message : 'Please try again.'
+        );
+      } finally {
+        setExtractingSourceId(null);
+      }
+    },
+    [
+      extractingSourceId,
+      decks,
+      cards,
+      settings.aiProxyUrl,
+      settings.geminiApiKey,
+      settings.aiProvider,
+      authUser?.email,
+      authUser?.name,
+    ]
+  );
+
+  const handleExplainCard = useCallback(
+    async (card: Card): Promise<CardExplanationResult> => {
+      const matchedSource =
+        (card.sourceId
+          ? sources.find((s) => s.id === card.sourceId)
+          : undefined) ?? sources.find((s) => s.deckId === card.deckId);
+      return explainCardWithAi({
+        term: card.term,
+        definition: card.translation,
+        context: card.context,
+        sourceTitle: card.sourceTitle || matchedSource?.title,
+        sourceText: matchedSource?.extractedText,
+        appLanguage: settings.appLanguage,
+        aiProvider: settings.aiProvider,
+        proxyUrl: settings.aiProxyUrl,
+        geminiApiKey: settings.geminiApiKey,
+        userEmail: authUser?.email,
+      });
+    },
+    [
+      sources,
+      settings.appLanguage,
+      settings.aiProvider,
+      settings.aiProxyUrl,
+      settings.geminiApiKey,
+      authUser?.email,
+    ]
   );
 
   const handleSaveManualCard = useCallback(() => {
@@ -604,7 +765,16 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
   const handleUpdateCard = useCallback(
     (
       cardId: string,
-      patch: { term: string; pronunciation?: string; translation: string }
+      patch: {
+        term: string;
+        pronunciation?: string;
+        translation: string;
+        translationRu?: string;
+        translationKz?: string;
+        matchText?: string;
+        context?: string;
+        topic?: string;
+      }
     ) => {
       setCards((prev) =>
         prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c))
@@ -660,6 +830,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
     const loaded = await loadAppState(user);
     setDecks(loaded.decks);
     setCards(loaded.cards);
+    setSources(loaded.sources ?? []);
     setStats({
       ...loaded.stats,
       displayName: user.name,
@@ -712,6 +883,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
         <DeckScreen
           deck={selectedDeck}
           cards={selectedDeckCards}
+          sources={selectedDeckSources}
+          extractingSourceId={extractingSourceId}
           themePreference={settings.themePreference}
           strings={strings}
           onBack={() => setScreen('home')}
@@ -728,6 +901,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           onUpdateCard={handleUpdateCard}
           onDeleteCard={handleDeleteCard}
           onUpdateDeckStyle={handleUpdateDeckStyle}
+          onExtractMoreFromSource={handleExtractMoreFromSource}
+          onDeleteSource={handleDeleteSource}
         />
       </>
     );
@@ -742,6 +917,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           cards={cards}
           initialDeckId={selectedDeckId}
           initialMode={importInitialMode}
+          initialReport={pendingImportReport}
           userEmail={authUser.email}
           userName={authUser.name}
           aiProvider={settings.aiProvider}
@@ -750,7 +926,10 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           openRouterApiKey={settings.openRouterApiKey}
           themePreference={settings.themePreference}
           strings={strings}
-          onBack={() => setScreen('home')}
+          onBack={() => {
+            setPendingImportReport(null);
+            setScreen('home');
+          }}
           onConfirmSave={handleConfirmImport}
         />
       </>
@@ -784,11 +963,13 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
         <StatusBar style={statusBarStyle} />
         <FlashcardsScreen
           cards={sessionCards}
+          deckType={selectedDeck?.deckType}
           themePreference={settings.themePreference}
           strings={strings}
           onGrade={handleGradeFlashcard}
           onFinish={handleFlashcardFinish}
           onBack={() => setScreen(flashReturnScreen)}
+          onExplainCard={handleExplainCard}
         />
       </>
     );

@@ -1,13 +1,17 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { createWorker, PSM } from 'tesseract.js';
 import {
   AiProvider,
   Card,
   Confidence,
+  DeckType,
+  GroundingMode,
   ScanCandidate,
   ScanReport,
   SkippedItem,
   SkipReason,
+  SourceKind,
 } from '../types';
 import { makeId } from '../utils/gamification';
 import {
@@ -30,9 +34,9 @@ const OCR_LANGUAGE_CHAIN = ['eng+rus+kaz', 'eng+rus', 'eng'] as const;
 const OCR_PAGE_SEGMENTATION_MODE: PSM = PSM.SINGLE_BLOCK;
 
 export const GEMINI_VISION_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
   'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
 ] as const;
 const OPENROUTER_FREE_VISION_MODELS = [
   'openrouter/free',
@@ -118,7 +122,14 @@ function normalizeAiPayloadToReport(
   parsed: Record<string, unknown>,
   existingCards: Card[],
   source: 'proxy' | 'gemini' | 'openrouter',
-  modelUsed: string
+  modelUsed: string,
+  meta?: {
+    deckType?: DeckType;
+    sourceKind?: SourceKind;
+    sourceTitle?: string;
+    sourceUrl?: string;
+    sourceText?: string;
+  }
 ): ScanReport {
   const rawText = typeof parsed.rawText === 'string' ? parsed.rawText : '';
 
@@ -136,6 +147,22 @@ function normalizeAiPayloadToReport(
     const item = entry as Record<string, unknown>;
     const term = typeof item.term === 'string' ? item.term.trim() : '';
     const translation = typeof item.translation === 'string' ? item.translation.trim() : '';
+    const translationRu =
+      typeof item.translationRu === 'string' && item.translationRu.trim()
+        ? item.translationRu.trim()
+        : undefined;
+    const translationKz =
+      typeof item.translationKz === 'string' && item.translationKz.trim()
+        ? item.translationKz.trim()
+        : undefined;
+    const context =
+      typeof item.context === 'string' && item.context.trim()
+        ? item.context.trim()
+        : undefined;
+    const topic =
+      typeof item.topic === 'string' && item.topic.trim()
+        ? item.topic.trim()
+        : undefined;
     const { pronunciation, pronunciationIpa } = normalizePronunciationFields(
       item.pronunciation,
       item.pronunciationIpa
@@ -163,7 +190,7 @@ function normalizeAiPayloadToReport(
         reason: 'duplicate',
         detail: existingKeys.has(key)
           ? 'Already exists in the target deck.'
-          : 'Duplicated within this photo.',
+          : 'Duplicated within this source.',
         partialTerm: term,
         partialTranslation: translation,
       });
@@ -192,6 +219,10 @@ function normalizeAiPayloadToReport(
       pronunciation,
       pronunciationIpa,
       translation,
+      translationRu,
+      translationKz,
+      context,
+      topic,
       matchText,
       quizDistractors: quizDistractors?.length ? quizDistractors : undefined,
       selected: true,
@@ -227,7 +258,7 @@ function normalizeAiPayloadToReport(
   const suggestedDeckTitle =
     typeof parsed.suggestedDeckTitle === 'string' && parsed.suggestedDeckTitle.trim()
       ? parsed.suggestedDeckTitle.trim()
-      : 'AI Scanned Deck';
+      : meta?.sourceTitle || 'AI Scanned Deck';
   const overallSummary =
     typeof parsed.overallSummary === 'string' && parsed.overallSummary.trim()
       ? parsed.overallSummary.trim()
@@ -236,6 +267,11 @@ function normalizeAiPayloadToReport(
   return {
     source,
     modelUsed,
+    deckType: meta?.deckType,
+    sourceKind: meta?.sourceKind,
+    sourceTitle: meta?.sourceTitle || suggestedDeckTitle,
+    sourceUrl: meta?.sourceUrl,
+    sourceText: (meta?.sourceText || rawText).slice(0, 24000),
     suggestedDeckTitle,
     detectedLanguage,
     overallSummary,
@@ -455,6 +491,373 @@ export async function analyzePhotoWithProxy(params: {
     'proxy',
     data.modelUsed || 'managed-proxy'
   );
+}
+
+export type MultiSourceAnalyzeParams = {
+  sourceKind: SourceKind;
+  extractionMode: DeckType;
+  grounding: GroundingMode;
+  base64?: string;
+  mimeType?: string;
+  fileName?: string;
+  text?: string;
+  url?: string;
+  proxyUrl?: string;
+  geminiApiKey?: string;
+  userEmail?: string;
+  userName?: string;
+  existingCards: Card[];
+};
+
+function buildDirectGeminiPrompt(params: {
+  extractionMode: DeckType;
+  grounding: GroundingMode;
+  existingTerms: string[];
+}): string {
+  const dedup =
+    params.existingTerms.length > 0
+      ? `ALREADY IN DECK (DO NOT REPEAT): ${params.existingTerms.slice(0, 120).join(', ')}`
+      : '';
+  const grounding =
+    params.grounding === 'strict'
+      ? 'STRICT SOURCE GROUNDING: Extract ONLY terms and definitions explicitly supported by the source.'
+      : 'SOURCE + AI ENRICHMENT: Use the source as primary truth and enrich with concise examples and RU/KZ translations.';
+
+  if (params.extractionMode === 'terminology') {
+    return [
+      'You are an expert NotebookLM-style study-card extractor for a terminology & concept flashcard app.',
+      'Extract ALL meaningful terms, concepts, commands, acronyms, or definitions present in the source so the learner can review and uncheck any they do not need.',
+      grounding,
+      dedup,
+      'For every card output: term, topic (1-2 words), matchText (2-6 word core meaning <= 40 chars), translation (English full definition), translationRu (Russian definition), translationKz (Kazakh definition), context (example or snippet from source), quizDistractors (3 plausible wrong English definitions from the same domain), confidence, note.',
+      'Return ONLY valid JSON: {"suggestedDeckTitle":"...","detectedLanguage":"English|Russian|Kazakh|Other","overallSummary":"...","warnings":[],"rawText":"...","cards":[{"term":"...","topic":"...","matchText":"...","translation":"...","translationRu":"...","translationKz":"...","context":"...","quizDistractors":["...","...","..."],"confidence":"high|medium|low","note":""}],"skipped":[]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+  return [VISION_EXTRACTION_PROMPT, grounding, dedup].filter(Boolean).join('\n');
+}
+
+export async function analyzeSourceWithProxy(
+  params: MultiSourceAnalyzeParams
+): Promise<ScanReport> {
+  const proxyUrl = (params.proxyUrl || '').trim();
+  if (!proxyUrl) {
+    throw new Error('AI Proxy URL is empty.');
+  }
+
+  const existingTerms = params.existingCards.map((c) => c.term);
+  const response = await fetch(proxyUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'analyze',
+      sourceKind: params.sourceKind,
+      extractionMode: params.extractionMode,
+      grounding: params.grounding,
+      base64: params.base64 || undefined,
+      mimeType: params.mimeType || undefined,
+      fileName: params.fileName || undefined,
+      text: params.text || undefined,
+      url: params.url || undefined,
+      existingTerms,
+      userEmail: params.userEmail || '',
+      userName: params.userName || '',
+    }),
+  });
+
+  if (!response.ok) {
+    let errDetail = `AI Proxy error (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: string };
+      if (errJson?.error) errDetail = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(errDetail);
+  }
+
+  const data = (await response.json()) as {
+    modelUsed?: string;
+    rawJsonText?: string;
+    sourceKind?: SourceKind;
+    sourceTitle?: string;
+    sourceText?: string;
+    report?: Record<string, unknown>;
+  };
+
+  const payload =
+    data.report && typeof data.report === 'object'
+      ? data.report
+      : parseJsonResponse(data.rawJsonText || '');
+
+  return normalizeAiPayloadToReport(
+    payload,
+    params.existingCards,
+    'proxy',
+    data.modelUsed || 'managed-proxy',
+    {
+      deckType: params.extractionMode,
+      sourceKind: data.sourceKind || params.sourceKind,
+      sourceTitle: data.sourceTitle || params.fileName || params.url,
+      sourceUrl: params.url,
+      sourceText: data.sourceText || params.text,
+    }
+  );
+}
+
+export async function analyzeSourceWithGemini(
+  params: MultiSourceAnalyzeParams
+): Promise<ScanReport> {
+  const apiKey = (params.geminiApiKey || '').trim();
+  if (!apiKey) {
+    throw new Error('Gemini API key is empty.');
+  }
+  if (params.sourceKind === 'url' || params.sourceKind === 'youtube' || params.sourceKind === 'docx') {
+    throw new Error(
+      'URL, YouTube, and DOCX extraction require the Managed AI Proxy (switch AI Provider to Managed Proxy in Settings).'
+    );
+  }
+
+  const prompt = buildDirectGeminiPrompt({
+    extractionMode: params.extractionMode,
+    grounding: params.grounding,
+    existingTerms: params.existingCards.map((c) => c.term),
+  });
+
+  const parts: Array<Record<string, unknown>> = [];
+  if (params.base64 && (params.sourceKind === 'pdf' || params.sourceKind === 'photo')) {
+    parts.push({ text: prompt });
+    parts.push({
+      inlineData: {
+        mimeType:
+          params.mimeType ||
+          (params.sourceKind === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+        data: params.base64,
+      },
+    });
+  } else if (params.text?.trim()) {
+    parts.push({
+      text: `${prompt}\n\nSOURCE CONTENT:\n"""\n${params.text.slice(0, 32000)}\n"""`,
+    });
+  } else {
+    throw new Error('No source content provided.');
+  }
+
+  let lastError: Error | null = null;
+  for (const model of GEMINI_VISION_MODELS) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          temperature: 0.15,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      let errDetail = `Gemini ${model} error (${response.status})`;
+      try {
+        const errJson = (await response.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) errDetail = errJson.error.message;
+      } catch {
+        // ignore
+      }
+      lastError = new Error(errDetail);
+      if (shouldFallbackGeminiModel(response.status, errDetail)) continue;
+      throw lastError;
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    if (!responseText) {
+      lastError = new Error(`Gemini (${model}) returned an empty response.`);
+      continue;
+    }
+
+    const parsed = parseJsonResponse(responseText);
+    return normalizeAiPayloadToReport(parsed, params.existingCards, 'gemini', model, {
+      deckType: params.extractionMode,
+      sourceKind: params.sourceKind,
+      sourceTitle: params.fileName || 'Source',
+      sourceText: params.text,
+    });
+  }
+
+  throw lastError ?? new Error('All Gemini models failed to respond.');
+}
+
+export type CardExplanationResult = {
+  explanation: string;
+  example?: string;
+  sourceQuote?: string;
+  modelUsed?: string;
+};
+
+export async function explainCardWithAi(params: {
+  term: string;
+  definition: string;
+  context?: string;
+  sourceTitle?: string;
+  sourceText?: string;
+  appLanguage: 'English' | 'Русский';
+  aiProvider: AiProvider;
+  proxyUrl: string;
+  geminiApiKey: string;
+  userEmail?: string;
+}): Promise<CardExplanationResult> {
+  if (params.aiProvider === 'proxy' && params.proxyUrl.trim()) {
+    const res = await fetch(params.proxyUrl.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'explain',
+        term: params.term,
+        definition: params.definition,
+        context: params.context,
+        sourceTitle: params.sourceTitle,
+        sourceText: params.sourceText,
+        appLanguage: params.appLanguage,
+        userEmail: params.userEmail || '',
+      }),
+    });
+    if (!res.ok) {
+      let msg = `Explain error (${res.status})`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err?.error) msg = err.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const data = (await res.json()) as { rawJsonText?: string; modelUsed?: string };
+    const parsed = parseJsonResponse(data.rawJsonText || '');
+    return {
+      explanation:
+        typeof parsed.explanation === 'string' && parsed.explanation.trim()
+          ? parsed.explanation.trim()
+          : params.definition,
+      example:
+        typeof parsed.example === 'string' && parsed.example.trim()
+          ? parsed.example.trim()
+          : undefined,
+      sourceQuote:
+        typeof parsed.sourceQuote === 'string' && parsed.sourceQuote.trim()
+          ? parsed.sourceQuote.trim()
+          : undefined,
+      modelUsed: data.modelUsed,
+    };
+  }
+
+  if (params.geminiApiKey.trim()) {
+    const replyLang = params.appLanguage === 'Русский' ? 'Russian' : 'English';
+    const prompt = [
+      `You are a concise study tutor. Reply in ${replyLang}.`,
+      `Explain the term "${params.term}" clearly.`,
+      `Definition: ${params.definition}`,
+      params.context ? `Context: ${params.context}` : '',
+      params.sourceTitle ? `Source: ${params.sourceTitle}` : '',
+      params.sourceText ? `Source excerpt:\n${params.sourceText.slice(0, 10000)}` : '',
+      'Return ONLY JSON: {"explanation":"2-4 clear sentences","example":"1 concrete example","sourceQuote":"optional short quote from source"}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    for (const model of GEMINI_VISION_MODELS) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          params.geminiApiKey.trim()
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.2,
+              responseMimeType: 'application/json',
+            },
+          }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const txt = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (txt) {
+          const parsed = parseJsonResponse(txt);
+          return {
+            explanation:
+              typeof parsed.explanation === 'string' ? parsed.explanation.trim() : params.definition,
+            example:
+              typeof parsed.example === 'string' && parsed.example.trim()
+                ? parsed.example.trim()
+                : undefined,
+            sourceQuote:
+              typeof parsed.sourceQuote === 'string' && parsed.sourceQuote.trim()
+                ? parsed.sourceQuote.trim()
+                : undefined,
+            modelUsed: model,
+          };
+        }
+      }
+    }
+  }
+
+  throw new Error('Connect Managed AI Proxy or a Gemini API key in Settings to use Explain with Source.');
+}
+
+export async function readPickedFileForAnalysis(params: {
+  uri: string;
+  fileName: string;
+  mimeType?: string;
+  sourceKind: SourceKind;
+}): Promise<{ base64?: string; text?: string }> {
+  const needsBinary =
+    params.sourceKind === 'pdf' ||
+    params.sourceKind === 'docx' ||
+    params.sourceKind === 'photo';
+
+  if (Platform.OS === 'web') {
+    const res = await fetch(params.uri);
+    if (!needsBinary) {
+      return { text: await res.text() };
+    }
+    const blob = await res.blob();
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const idx = result.indexOf(',');
+        resolve(idx >= 0 ? result.slice(idx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Could not read file.'));
+      reader.readAsDataURL(blob);
+    });
+    return { base64 };
+  }
+
+  if (!needsBinary) {
+    const text = await FileSystem.readAsStringAsync(params.uri, {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+    return { text };
+  }
+
+  const base64 = await FileSystem.readAsStringAsync(params.uri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  return { base64 };
 }
 
 export async function notifyOwnerSignup(params: {

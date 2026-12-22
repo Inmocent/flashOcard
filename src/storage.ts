@@ -1,5 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppSettings, AuthUser, Card, Deck, ProfileStats, SavedAppState } from './types';
+import {
+  AppSettings,
+  AuthUser,
+  Card,
+  Deck,
+  DeckSource,
+  ProfileStats,
+  SavedAppState,
+} from './types';
 import { accountStorageSuffix } from './utils/auth';
 import {
   createDailyQuests,
@@ -199,6 +207,30 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
           ? c.pronunciation.trim()
           : undefined,
       translation: c.translation,
+      translationRu:
+        typeof c.translationRu === 'string' && c.translationRu.trim()
+          ? c.translationRu.trim()
+          : undefined,
+      translationKz:
+        typeof c.translationKz === 'string' && c.translationKz.trim()
+          ? c.translationKz.trim()
+          : undefined,
+      context:
+        typeof c.context === 'string' && c.context.trim()
+          ? c.context.trim()
+          : undefined,
+      topic:
+        typeof c.topic === 'string' && c.topic.trim()
+          ? c.topic.trim()
+          : undefined,
+      sourceId:
+        typeof c.sourceId === 'string' && c.sourceId.trim()
+          ? c.sourceId.trim()
+          : undefined,
+      sourceTitle:
+        typeof c.sourceTitle === 'string' && c.sourceTitle.trim()
+          ? c.sourceTitle.trim()
+          : undefined,
       matchText:
         typeof c.matchText === 'string' && c.matchText.trim()
           ? c.matchText.trim()
@@ -218,6 +250,27 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
           ? c.mastery
           : Math.min(100, (typeof c.streak === 'number' ? c.streak : 0) * 25),
       lapses: typeof c.lapses === 'number' ? c.lapses : 0,
+    }));
+}
+
+function normalizeSources(rawSources: unknown): DeckSource[] {
+  if (!Array.isArray(rawSources)) return [];
+  return rawSources
+    .filter(
+      (s): s is Partial<DeckSource> & { id: string; deckId: string; title: string } =>
+        Boolean(s && typeof s === 'object' && (s as DeckSource).id && (s as DeckSource).deckId && (s as DeckSource).title)
+    )
+    .map((s) => ({
+      id: s.id,
+      deckId: s.deckId,
+      kind: s.kind ?? 'text',
+      title: s.title,
+      url: typeof s.url === 'string' && s.url.trim() ? s.url.trim() : undefined,
+      summary: typeof s.summary === 'string' ? s.summary : '',
+      extractedText:
+        typeof s.extractedText === 'string' ? s.extractedText.slice(0, 24000) : '',
+      cardCount: typeof s.cardCount === 'number' ? s.cardCount : 0,
+      createdAt: typeof s.createdAt === 'string' ? s.createdAt : getDateKey(),
     }));
 }
 
@@ -249,6 +302,7 @@ export async function loadAppState(user?: AuthUser | null): Promise<SavedAppStat
       return {
         decks: Array.isArray(parsed.decks) ? parsed.decks : [],
         cards: Array.isArray(parsed.cards) ? normalizeCards(parsed.cards) : [],
+        sources: normalizeSources(parsed.sources),
         stats: syncDailyStats({
           ...cleanStats,
           ...(parsed.stats ?? {}),
@@ -297,6 +351,7 @@ export async function loadAppState(user?: AuthUser | null): Promise<SavedAppStat
   return {
     decks: [],
     cards: [],
+    sources: [],
     stats: cleanStats,
     settings: defaultSettings,
   };

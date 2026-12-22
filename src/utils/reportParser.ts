@@ -1,10 +1,12 @@
 import { LANGUAGES } from '../theme';
 import {
   Card,
+  DefinitionLang,
   Language,
   ScanCandidate,
   ScanReport,
   SkippedItem,
+  SourceKind,
 } from '../types';
 import { makeId } from './gamification';
 
@@ -486,4 +488,97 @@ export function shouldFallbackGeminiModel(
     return true;
   }
   return false;
+}
+
+export function extractYouTubeId(rawUrl: string): string | null {
+  try {
+    const normalized = /^https?:\/\//i.test(rawUrl.trim())
+      ? rawUrl.trim()
+      : `https://${rawUrl.trim()}`;
+    const u = new URL(normalized);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      return u.pathname.split('/').filter(Boolean)[0] || null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v) return v;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') {
+        return parts[1] || null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function detectSourceKindFromUrl(rawUrl: string): 'youtube' | 'url' {
+  return extractYouTubeId(rawUrl) ? 'youtube' : 'url';
+}
+
+export function detectSourceKindFromFile(
+  fileName: string,
+  mimeType?: string
+): SourceKind {
+  const name = fileName.trim().toLowerCase();
+  const mime = (mimeType || '').trim().toLowerCase();
+  if (name.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
+  if (
+    name.endsWith('.docx') ||
+    mime ===
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'docx';
+  }
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(name)) {
+    return 'photo';
+  }
+  return 'file';
+}
+
+export function resolveCardDefinition(
+  card: Pick<Card, 'translation' | 'translationRu' | 'translationKz'>,
+  preferredLang: DefinitionLang
+): { text: string; activeLang: DefinitionLang; hasAltLangs: boolean } {
+  const hasRu = Boolean(card.translationRu && card.translationRu.trim());
+  const hasKz = Boolean(card.translationKz && card.translationKz.trim());
+  const hasAltLangs = hasRu || hasKz;
+
+  if (preferredLang === 'ru' && hasRu) {
+    return { text: card.translationRu!.trim(), activeLang: 'ru', hasAltLangs };
+  }
+  if (preferredLang === 'kz' && hasKz) {
+    return { text: card.translationKz!.trim(), activeLang: 'kz', hasAltLangs };
+  }
+  return { text: card.translation, activeLang: 'en', hasAltLangs };
+}
+
+export function nextDefinitionLang(
+  current: DefinitionLang,
+  card?: Pick<Card, 'translationRu' | 'translationKz'>
+): DefinitionLang {
+  const available: DefinitionLang[] = ['en'];
+  if (!card || card.translationRu?.trim()) available.push('ru');
+  if (!card || card.translationKz?.trim()) available.push('kz');
+  const idx = available.indexOf(current);
+  return available[(idx + 1) % available.length];
+}
+
+export function buildHintFromContext(
+  term: string,
+  context?: string,
+  matchText?: string
+): string | null {
+  const source = (context || matchText || '').trim();
+  if (!source) return null;
+  // Mask exact term inside context so the hint doesn't give away the answer when reversed
+  const escaped = term.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const masked = escaped
+    ? source.replace(new RegExp(escaped, 'gi'), '___')
+    : source;
+  const words = masked.split(/\s+/).filter(Boolean);
+  if (words.length <= 10) return masked;
+  return `${words.slice(0, 10).join(' ')}…`;
 }

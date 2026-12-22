@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -19,8 +21,9 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CardExplanationResult } from '../services/scanner';
 import { radii, spacing, typography } from '../theme';
-import { Card, ThemePreference } from '../types';
+import { Card, DeckType, DefinitionLang, ThemePreference } from '../types';
 import {
   buildSmartQuizOptions,
   RecallGrade,
@@ -32,6 +35,11 @@ import {
   hapticWarning,
 } from '../utils/haptics';
 import { Strings } from '../utils/i18n';
+import {
+  buildHintFromContext,
+  nextDefinitionLang,
+  resolveCardDefinition,
+} from '../utils/reportParser';
 import { speakTerm, stopSpeaking } from '../utils/speech';
 import { useAppTheme } from '../utils/useAppTheme';
 
@@ -39,18 +47,22 @@ const SWIPE_THRESHOLD = 96;
 
 export function FlashcardsScreen({
   cards,
+  deckType = 'vocab',
   themePreference,
   strings,
   onGrade,
   onFinish,
   onBack,
+  onExplainCard,
 }: {
   cards: Card[];
+  deckType?: DeckType;
   themePreference: ThemePreference;
   strings: Strings;
   onGrade: (cardId: string, grade: RecallGrade) => void;
   onFinish: (rememberedCount: number, xpEarned: number, durationSec: number) => void;
   onBack: () => void;
+  onExplainCard?: (card: Card) => Promise<CardExplanationResult>;
 }) {
   const theme = useAppTheme(themePreference);
   const insets = useSafeAreaInsets();
@@ -59,6 +71,15 @@ export function FlashcardsScreen({
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [reversed, setReversed] = useState(false);
+  const [defLang, setDefLang] = useState<DefinitionLang>('en');
+  const [hintVisible, setHintVisible] = useState(false);
+  const [contextExpanded, setContextExpanded] = useState(false);
+  const [explainOpen, setExplainOpen] = useState(false);
+  const [explainLoading, setExplainLoading] = useState(false);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainResult, setExplainResult] = useState<CardExplanationResult | null>(
+    null
+  );
   const [gradesById, setGradesById] = useState<Record<string, 'know' | 'dont_know'>>({});
   const [done, setDone] = useState(false);
   const [startedAt] = useState(() => Date.now());
@@ -112,8 +133,31 @@ export function FlashcardsScreen({
   function goToIndex(nextIndex: number) {
     setIndex(nextIndex);
     setRevealed(false);
+    setHintVisible(false);
+    setContextExpanded(false);
+    setExplainResult(null);
+    setExplainError(null);
     flipProgress.value = 0;
     dragX.value = 0;
+  }
+
+  async function handleExplainCurrentCard() {
+    if (!card || !onExplainCard) return;
+    hapticSelection();
+    setExplainOpen(true);
+    setExplainLoading(true);
+    setExplainError(null);
+    setExplainResult(null);
+    try {
+      const res = await onExplainCard(card);
+      setExplainResult(res);
+    } catch (err) {
+      setExplainError(
+        err instanceof Error ? err.message : 'Could not load explanation.'
+      );
+    } finally {
+      setExplainLoading(false);
+    }
   }
 
   function stepNext() {
@@ -339,10 +383,26 @@ export function FlashcardsScreen({
 
   if (!card) return null;
 
-  const frontText = reversed ? card.translation : card.term;
-  const backText = reversed ? card.term : card.translation;
-  const frontLabel = reversed ? 'TRANSLATION' : 'TERM';
-  const backLabel = reversed ? 'TERM' : 'TRANSLATION';
+  const isTerminology =
+    deckType === 'terminology' ||
+    Boolean(card.translationRu || card.translationKz || card.context || card.topic);
+  const resolvedDef = resolveCardDefinition(card, defLang);
+  const hintText = isTerminology
+    ? buildHintFromContext(card.term, card.context, card.matchText)
+    : null;
+
+  const frontText = !isTerminology && reversed ? card.translation : card.term;
+  const backText = isTerminology
+    ? resolvedDef.text
+    : reversed
+    ? card.term
+    : card.translation;
+  const frontLabel = !isTerminology && reversed ? 'TRANSLATION' : 'TERM';
+  const backLabel = isTerminology
+    ? `DEFINITION · ${resolvedDef.activeLang.toUpperCase()}`
+    : reversed
+    ? 'TERM'
+    : 'TRANSLATION';
 
   return (
     <View
@@ -373,27 +433,58 @@ export function FlashcardsScreen({
             {index + 1} / {cards.length}
           </Text>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Switch study direction"
-            style={[
-              styles.dirBtn,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.border,
-              },
-            ]}
-            onPress={() => {
-              hapticSelection();
-              setReversed((r) => !r);
-              flipCard(false);
-            }}
-          >
-            <Ionicons name="swap-horizontal" size={16} color={theme.accentText} />
-            <Text style={[styles.dirBtnText, { color: theme.accentText }]}>
-              {reversed ? strings.flashBackToFront : strings.flashFrontToBack}
-            </Text>
-          </Pressable>
+          {isTerminology ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Switch definition language"
+              style={[
+                styles.dirBtn,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
+              ]}
+              onPress={() => {
+                hapticSelection();
+                setDefLang((cur) => nextDefinitionLang(cur, card));
+              }}
+            >
+              <Ionicons
+                name="language-outline"
+                size={16}
+                color={theme.accentText}
+              />
+              <Text style={[styles.dirBtnText, { color: theme.accentText }]}>
+                {resolvedDef.activeLang === 'en'
+                  ? strings.defLangEn
+                  : resolvedDef.activeLang === 'ru'
+                  ? strings.defLangRu
+                  : strings.defLangKz}
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Switch study direction"
+              style={[
+                styles.dirBtn,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
+              ]}
+              onPress={() => {
+                hapticSelection();
+                setReversed((r) => !r);
+                flipCard(false);
+              }}
+            >
+              <Ionicons name="swap-horizontal" size={16} color={theme.accentText} />
+              <Text style={[styles.dirBtnText, { color: theme.accentText }]}>
+                {reversed ? strings.flashBackToFront : strings.flashFrontToBack}
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={[styles.progressTrack, { backgroundColor: theme.border }]}>
@@ -427,10 +518,32 @@ export function FlashcardsScreen({
               onPress={() => flipCard(true)}
             >
               <View style={styles.cardTopRow}>
-                <Text style={[styles.cardLabel, { color: theme.textMuted }]}>
-                  {frontLabel}
-                </Text>
-                {!reversed && (
+                <View style={styles.cardLabelRow}>
+                  <Text style={[styles.cardLabel, { color: theme.textMuted }]}>
+                    {frontLabel}
+                  </Text>
+                  {isTerminology && card.topic ? (
+                    <View
+                      style={[
+                        styles.topicPill,
+                        {
+                          backgroundColor: theme.surfaceMuted,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.topicPillText,
+                          { color: theme.accentText },
+                        ]}
+                      >
+                        {card.topic}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                {(!reversed || isTerminology) && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Pronounce term"
@@ -464,6 +577,38 @@ export function FlashcardsScreen({
                     {card.pronunciation}
                   </Text>
                 ) : null}
+
+                {isTerminology && hintText ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.hintPill,
+                      {
+                        backgroundColor: theme.surfaceMuted,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      hapticSelection();
+                      setHintVisible((v) => !v);
+                    }}
+                  >
+                    <Ionicons
+                      name="bulb-outline"
+                      size={14}
+                      color={theme.accentText}
+                    />
+                    <Text
+                      style={[
+                        styles.hintPillText,
+                        { color: hintVisible ? theme.text : theme.accentText },
+                      ]}
+                    >
+                      {hintVisible ? hintText : strings.showHintBtn}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
 
               <Text style={[styles.tapHint, { color: theme.accentText }]}>
@@ -495,35 +640,157 @@ export function FlashcardsScreen({
                 <Text style={[styles.cardLabel, { color: theme.textMuted }]}>
                   {backLabel}
                 </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Pronounce English word"
-                  style={[styles.speakBtn, { backgroundColor: theme.accentSoft }]}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    hapticSelection();
-                    speakTerm(card.term, 'English');
-                  }}
-                >
-                  <Ionicons
-                    name="volume-high"
-                    size={20}
-                    color={theme.accentText}
-                  />
-                </Pressable>
+                <View style={styles.backHeaderActions}>
+                  {onExplainCard && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Explain with source"
+                      style={[
+                        styles.explainPillBtn,
+                        {
+                          backgroundColor: theme.surfaceMuted,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        handleExplainCurrentCard();
+                      }}
+                    >
+                      <Ionicons
+                        name="sparkles-outline"
+                        size={14}
+                        color={theme.accentText}
+                      />
+                      <Text
+                        style={[
+                          styles.explainPillText,
+                          { color: theme.accentText },
+                        ]}
+                      >
+                        {strings.explainCardBtn}
+                      </Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Pronounce English word"
+                    style={[styles.speakBtn, { backgroundColor: theme.accentSoft }]}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      hapticSelection();
+                      speakTerm(card.term, 'English');
+                    }}
+                  >
+                    <Ionicons
+                      name="volume-high"
+                      size={20}
+                      color={theme.accentText}
+                    />
+                  </Pressable>
+                </View>
               </View>
 
-              <View style={styles.cardBodyCenter}>
-                <Text style={[styles.flashTranslation, { color: theme.text }]}>
-                  {backText}
-                </Text>
-                <View
-                  style={[styles.divider, { backgroundColor: theme.border }]}
-                />
-                <Text style={[styles.cardContextTerm, { color: theme.textMuted }]}>
-                  {frontText}
-                </Text>
-              </View>
+              {isTerminology ? (
+                <ScrollView
+                  style={styles.termBackScroll}
+                  contentContainerStyle={styles.termBackScrollContent}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {card.matchText ? (
+                    <Text
+                      style={[styles.coreMeaningText, { color: theme.accentText }]}
+                    >
+                      {card.matchText}
+                    </Text>
+                  ) : null}
+                  <Text style={[styles.termDefinitionText, { color: theme.text }]}>
+                    {backText}
+                  </Text>
+
+                  {card.context ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={[
+                        styles.contextBox,
+                        {
+                          backgroundColor: theme.background,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        hapticSelection();
+                        setContextExpanded((v) => !v);
+                      }}
+                    >
+                      <View style={styles.contextHeaderRow}>
+                        <Text
+                          style={[
+                            styles.contextHeaderLabel,
+                            { color: theme.textMuted },
+                          ]}
+                        >
+                          {strings.inContextLabel}
+                        </Text>
+                        <Ionicons
+                          name={contextExpanded ? 'chevron-up' : 'chevron-down'}
+                          size={16}
+                          color={theme.textMuted}
+                        />
+                      </View>
+                      {contextExpanded ? (
+                        <Text
+                          style={[styles.contextBodyText, { color: theme.text }]}
+                        >
+                          {card.context}
+                        </Text>
+                      ) : (
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.contextBodyText,
+                            { color: theme.textMuted },
+                          ]}
+                        >
+                          {card.context}
+                        </Text>
+                      )}
+                    </Pressable>
+                  ) : null}
+
+                  {card.sourceTitle ? (
+                    <View style={styles.sourceCitationRow}>
+                      <Ionicons
+                        name="library-outline"
+                        size={13}
+                        color={theme.textMuted}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.sourceCitationText,
+                          { color: theme.textMuted },
+                        ]}
+                      >
+                        {card.sourceTitle}
+                      </Text>
+                    </View>
+                  ) : null}
+                </ScrollView>
+              ) : (
+                <View style={styles.cardBodyCenter}>
+                  <Text style={[styles.flashTranslation, { color: theme.text }]}>
+                    {backText}
+                  </Text>
+                  <View
+                    style={[styles.divider, { backgroundColor: theme.border }]}
+                  />
+                  <Text style={[styles.cardContextTerm, { color: theme.textMuted }]}>
+                    {frontText}
+                  </Text>
+                </View>
+              )}
 
               <Text style={[styles.tapHint, { color: theme.textMuted }]}>
                 {strings.swipeHint}
@@ -531,6 +798,99 @@ export function FlashcardsScreen({
             </Pressable>
           </Animated.View>
         </View>
+
+        {/* EXPLAIN WITH SOURCE MODAL */}
+        <Modal
+          visible={explainOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setExplainOpen(false)}
+        >
+          <View
+            style={[styles.explainBackdrop, { backgroundColor: theme.overlay }]}
+          >
+            <View
+              style={[
+                styles.explainModalCard,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              <View style={styles.cardTopRow}>
+                <View style={styles.cardLabelRow}>
+                  <Ionicons
+                    name="sparkles"
+                    size={18}
+                    color={theme.accentText}
+                  />
+                  <Text style={[styles.explainTitle, { color: theme.text }]}>
+                    {card.term}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close explanation"
+                  onPress={() => setExplainOpen(false)}
+                  style={styles.explainCloseHit}
+                >
+                  <Ionicons name="close" size={22} color={theme.textMuted} />
+                </Pressable>
+              </View>
+
+              {explainLoading ? (
+                <View style={styles.explainLoadingWrap}>
+                  <ActivityIndicator size="small" color={theme.accent} />
+                  <Text style={[styles.explainBody, { color: theme.textMuted }]}>
+                    {strings.explainLoading}
+                  </Text>
+                </View>
+              ) : explainError ? (
+                <Text style={[styles.explainBody, { color: theme.danger }]}>
+                  {explainError}
+                </Text>
+              ) : explainResult ? (
+                <ScrollView style={styles.explainScroll}>
+                  <Text style={[styles.explainBody, { color: theme.text }]}>
+                    {explainResult.explanation}
+                  </Text>
+                  {explainResult.example ? (
+                    <View
+                      style={[
+                        styles.contextBox,
+                        {
+                          backgroundColor: theme.background,
+                          borderColor: theme.border,
+                          marginTop: spacing.sm,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.contextHeaderLabel,
+                          { color: theme.accentText },
+                        ]}
+                      >
+                        {strings.inContextLabel}
+                      </Text>
+                      <Text style={[styles.contextBodyText, { color: theme.text }]}>
+                        {explainResult.example}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {explainResult.sourceQuote ? (
+                    <Text
+                      style={[
+                        styles.sourceCitationText,
+                        { color: theme.textMuted, marginTop: spacing.sm },
+                      ]}
+                    >
+                      “{explainResult.sourceQuote}”
+                    </Text>
+                  ) : null}
+                </ScrollView>
+              ) : null}
+            </View>
+          </View>
+        </Modal>
 
         <View style={styles.gradeRow}>
           <Pressable
@@ -1192,4 +1552,120 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
   },
   doneBtnText: { ...typography.bodyStrong },
+  cardLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    flexShrink: 1,
+  },
+  topicPill: {
+    borderRadius: radii.full,
+    borderWidth: 1,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 2,
+  },
+  topicPillText: { ...typography.caption },
+  hintPill: {
+    marginTop: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    maxWidth: 320,
+  },
+  hintPillText: { ...typography.caption, flexShrink: 1 },
+  backHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  explainPillBtn: {
+    minHeight: 36,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  explainPillText: { ...typography.caption },
+  termBackScroll: {
+    flex: 1,
+    width: '100%',
+    marginVertical: spacing.xs,
+  },
+  termBackScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  coreMeaningText: {
+    ...typography.heading,
+    textAlign: 'left',
+  },
+  termDefinitionText: {
+    ...typography.body,
+    textAlign: 'left',
+  },
+  contextBox: {
+    borderRadius: radii.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    gap: 6,
+  },
+  contextHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  contextHeaderLabel: {
+    ...typography.caption,
+    letterSpacing: 0.8,
+  },
+  contextBodyText: {
+    ...typography.caption,
+    lineHeight: 20,
+  },
+  sourceCitationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  sourceCitationText: {
+    ...typography.caption,
+    flex: 1,
+  },
+  explainBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: spacing.md,
+  },
+  explainModalCard: {
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    padding: spacing.md,
+    maxWidth: 460,
+    width: '100%',
+    alignSelf: 'center',
+    maxHeight: '75%',
+  },
+  explainTitle: { ...typography.heading, flexShrink: 1 },
+  explainCloseHit: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  explainLoadingWrap: {
+    paddingVertical: spacing.lg,
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  explainScroll: { marginTop: spacing.sm },
+  explainBody: { ...typography.body },
 });

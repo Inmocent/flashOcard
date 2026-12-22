@@ -44,8 +44,14 @@ import {
   syncDailyStats,
 } from '../src/utils/gamification';
 import {
+  buildHintFromContext,
   buildReportFromText,
+  detectSourceKindFromFile,
+  detectSourceKindFromUrl,
+  extractYouTubeId,
+  nextDefinitionLang,
   normalizePronunciationFields,
+  resolveCardDefinition,
   shouldFallbackGeminiModel,
 } from '../src/utils/reportParser';
 
@@ -691,4 +697,55 @@ test('buildYearCalendarHeatmap and buildMonthCalendarGrid use calendar-date logi
   assert.equal(dec.days[21].isToday, true);
   assert.equal(dec.days[21].count, 14);
   assert.equal(dec.totalCount, 14);
+});
+
+test('multi-source URL/YouTube/file detectors identify source kinds accurately', () => {
+  assert.equal(extractYouTubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeId('https://youtu.be/abc123XYZ'), 'abc123XYZ');
+  assert.equal(extractYouTubeId('https://youtube.com/shorts/shortId99'), 'shortId99');
+  assert.equal(extractYouTubeId('https://docs.docker.com/get-started/'), null);
+
+  assert.equal(detectSourceKindFromUrl('https://youtu.be/abc123XYZ'), 'youtube');
+  assert.equal(detectSourceKindFromUrl('https://developer.mozilla.org/en-US/'), 'url');
+
+  assert.equal(detectSourceKindFromFile('Lecture_3.pdf', 'application/pdf'), 'pdf');
+  assert.equal(detectSourceKindFromFile('Notes.docx'), 'docx');
+  assert.equal(detectSourceKindFromFile('glossary.md', 'text/markdown'), 'file');
+  assert.equal(detectSourceKindFromFile('vocab.jpg', 'image/jpeg'), 'photo');
+});
+
+test('terminology EN/RU/KZ definition switcher and context hints work', () => {
+  const termCard: Card = {
+    id: 't1',
+    deckId: 'd1',
+    term: 'sudo su',
+    translation: 'Switches the current terminal session to the root superuser account.',
+    translationRu: 'Переключает текущую сессию терминала на суперпользователя root.',
+    translationKz: 'Ағымдағы терминал сессиясын root суперпайдаланушысына ауыстырады.',
+    matchText: 'Switch to root shell',
+    context: 'Run sudo su when you need full administrative access in Linux.',
+    dueAt: 0,
+    interval: 0,
+    streak: 0,
+    mastery: 0,
+  };
+
+  assert.equal(resolveCardDefinition(termCard, 'en').activeLang, 'en');
+  assert.equal(resolveCardDefinition(termCard, 'ru').text, termCard.translationRu);
+  assert.equal(resolveCardDefinition(termCard, 'kz').text, termCard.translationKz);
+
+  assert.equal(nextDefinitionLang('en', termCard), 'ru');
+  assert.equal(nextDefinitionLang('ru', termCard), 'kz');
+  assert.equal(nextDefinitionLang('kz', termCard), 'en');
+
+  const enOnlyCard: Pick<Card, 'translation' | 'translationRu' | 'translationKz'> = {
+    translation: 'English only definition',
+  };
+  assert.equal(resolveCardDefinition(enOnlyCard, 'ru').activeLang, 'en');
+  assert.equal(nextDefinitionLang('en', enOnlyCard), 'en');
+
+  const hint = buildHintFromContext(termCard.term, termCard.context, termCard.matchText);
+  assert.ok(hint);
+  assert.equal(hint.includes('sudo su'), false);
+  assert.ok(hint.includes('___'));
 });

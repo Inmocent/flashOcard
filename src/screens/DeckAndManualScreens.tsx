@@ -18,16 +18,35 @@ import {
   DeckStylePickerModal,
 } from '../components/DeckStylePickerModal';
 import { COVER_PRESETS, radii, spacing, typography } from '../theme';
-import { Card, Deck, ThemePreference } from '../types';
+import { Card, Deck, DeckSource, SourceKind, ThemePreference } from '../types';
 import { isCardDue } from '../utils/gamification';
 import { hapticSelection } from '../utils/haptics';
 import { Strings } from '../utils/i18n';
 import { speakTerm } from '../utils/speech';
 import { useAppTheme } from '../utils/useAppTheme';
 
+function sourceKindIcon(kind: SourceKind): keyof typeof Ionicons.glyphMap {
+  switch (kind) {
+    case 'pdf':
+      return 'document-text-outline';
+    case 'docx':
+      return 'document-outline';
+    case 'url':
+      return 'globe-outline';
+    case 'youtube':
+      return 'logo-youtube';
+    case 'photo':
+      return 'camera-outline';
+    default:
+      return 'reader-outline';
+  }
+}
+
 export function DeckScreen({
   deck,
   cards,
+  sources = [],
+  extractingSourceId = null,
   themePreference,
   strings,
   onBack,
@@ -39,9 +58,13 @@ export function DeckScreen({
   onUpdateCard,
   onDeleteCard,
   onUpdateDeckStyle,
+  onExtractMoreFromSource,
+  onDeleteSource,
 }: {
   deck: Deck;
   cards: Card[];
+  sources?: DeckSource[];
+  extractingSourceId?: string | null;
   themePreference: ThemePreference;
   strings: Strings;
   onBack: () => void;
@@ -52,10 +75,21 @@ export function DeckScreen({
   onQuiz: () => void;
   onUpdateCard: (
     cardId: string,
-    patch: { term: string; pronunciation?: string; translation: string }
+    patch: {
+      term: string;
+      pronunciation?: string;
+      translation: string;
+      translationRu?: string;
+      translationKz?: string;
+      matchText?: string;
+      context?: string;
+      topic?: string;
+    }
   ) => void;
   onDeleteCard: (cardId: string) => void;
   onUpdateDeckStyle?: (deckId: string, patch: DeckStylePatch) => void;
+  onExtractMoreFromSource?: (source: DeckSource) => void;
+  onDeleteSource?: (sourceId: string) => void;
 }) {
   const theme = useAppTheme(themePreference);
   const insets = useSafeAreaInsets();
@@ -63,8 +97,16 @@ export function DeckScreen({
   const [editTerm, setEditTerm] = useState('');
   const [editPronunciation, setEditPronunciation] = useState('');
   const [editTranslation, setEditTranslation] = useState('');
+  const [editTranslationRu, setEditTranslationRu] = useState('');
+  const [editTranslationKz, setEditTranslationKz] = useState('');
+  const [editMatchText, setEditMatchText] = useState('');
+  const [editContext, setEditContext] = useState('');
+  const [editTopic, setEditTopic] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
+  const [sourcesExpanded, setSourcesExpanded] = useState(true);
+
+  const isTerminology = deck.deckType === 'terminology';
 
   const coverPreset = COVER_PRESETS.find((p) => p.id === deck.coverPresetId);
   const hasCustomBanner = Boolean(deck.coverImageUrl || coverPreset);
@@ -83,6 +125,11 @@ export function DeckScreen({
     setEditTerm(card.term);
     setEditPronunciation(card.pronunciation ?? '');
     setEditTranslation(card.translation);
+    setEditTranslationRu(card.translationRu ?? '');
+    setEditTranslationKz(card.translationKz ?? '');
+    setEditMatchText(card.matchText ?? '');
+    setEditContext(card.context ?? '');
+    setEditTopic(card.topic ?? '');
   }
 
   function saveEdit() {
@@ -91,6 +138,11 @@ export function DeckScreen({
       term: editTerm.trim(),
       pronunciation: editPronunciation.trim() || undefined,
       translation: editTranslation.trim(),
+      translationRu: editTranslationRu.trim() || undefined,
+      translationKz: editTranslationKz.trim() || undefined,
+      matchText: editMatchText.trim() || undefined,
+      context: editContext.trim() || undefined,
+      topic: editTopic.trim() || undefined,
     });
     setEditingCard(null);
   }
@@ -196,7 +248,8 @@ export function DeckScreen({
                 { color: hasCustomBanner ? '#D1D0C5' : theme.textMuted },
               ]}
             >
-              {deck.language} · {strings.cardsCount(cards.length)} ·{' '}
+              {isTerminology ? strings.modeTerminology : deck.language} ·{' '}
+              {strings.cardsCount(cards.length)} ·{' '}
               {strings.masteredPct(avgMastery)}
             </Text>
             {deck.bestMatchScore !== undefined && (
@@ -306,6 +359,163 @@ export function DeckScreen({
           </Text>
         </Pressable>
 
+        {/* NOTEBOOK SOURCES SECTION */}
+        <View
+          style={[
+            styles.sourcesBox,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            style={styles.sourcesHeader}
+            onPress={() => {
+              hapticSelection();
+              setSourcesExpanded((prev) => !prev);
+            }}
+          >
+            <View style={styles.sourcesHeaderLeft}>
+              <Ionicons
+                name="library-outline"
+                size={18}
+                color={theme.accentText}
+              />
+              <Text style={[styles.sourcesTitle, { color: theme.text }]}>
+                {strings.notebookSourcesTitle(sources.length)}
+              </Text>
+            </View>
+            <View style={styles.sourcesHeaderRight}>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.addSourcePill,
+                  { backgroundColor: theme.accentSoft },
+                ]}
+                onPress={onImportIntoDeck}
+              >
+                <Ionicons name="add" size={14} color={theme.accentText} />
+                <Text
+                  style={[styles.addSourcePillText, { color: theme.accentText }]}
+                >
+                  {strings.addSourceBtn}
+                </Text>
+              </Pressable>
+              <Ionicons
+                name={sourcesExpanded ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color={theme.textMuted}
+              />
+            </View>
+          </Pressable>
+
+          {sourcesExpanded && (
+            <View style={styles.sourcesBody}>
+              {sources.length === 0 ? (
+                <Text style={[styles.sourceEmpty, { color: theme.textMuted }]}>
+                  {strings.notebookSourcesEmpty}
+                </Text>
+              ) : (
+                sources.map((src) => {
+                  const busy = extractingSourceId === src.id;
+                  return (
+                    <View
+                      key={src.id}
+                      style={[
+                        styles.sourceItem,
+                        {
+                          backgroundColor: theme.background,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <View style={styles.sourceItemTop}>
+                        <Ionicons
+                          name={sourceKindIcon(src.kind)}
+                          size={18}
+                          color={theme.accentText}
+                        />
+                        <View style={styles.grow}>
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.sourceItemTitle, { color: theme.text }]}
+                          >
+                            {src.title}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.sourceItemMeta,
+                              { color: theme.textMuted },
+                            ]}
+                          >
+                            {src.kind.toUpperCase()} · {src.cardCount}{' '}
+                            {strings.cardsLabelShort} · {src.createdAt}
+                          </Text>
+                        </View>
+                        {onDeleteSource && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete source ${src.title}`}
+                            style={styles.sourceTrashHit}
+                            onPress={() => onDeleteSource(src.id)}
+                          >
+                            <Ionicons
+                              name="trash-outline"
+                              size={16}
+                              color={theme.textMuted}
+                            />
+                          </Pressable>
+                        )}
+                      </View>
+                      {src.summary ? (
+                        <Text
+                          numberOfLines={2}
+                          style={[
+                            styles.sourceItemSummary,
+                            { color: theme.textMuted },
+                          ]}
+                        >
+                          {src.summary}
+                        </Text>
+                      ) : null}
+                      {onExtractMoreFromSource && src.extractedText ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={Boolean(extractingSourceId)}
+                          style={[
+                            styles.extractMoreBtn,
+                            {
+                              backgroundColor: theme.surfaceMuted,
+                              borderColor: theme.border,
+                              opacity: busy ? 0.6 : 1,
+                            },
+                          ]}
+                          onPress={() => onExtractMoreFromSource(src)}
+                        >
+                          <Ionicons
+                            name="sparkles-outline"
+                            size={14}
+                            color={theme.accentText}
+                          />
+                          <Text
+                            style={[
+                              styles.extractMoreText,
+                              { color: theme.accentText },
+                            ]}
+                          >
+                            {busy
+                              ? strings.extractingMoreBusy
+                              : strings.extractMoreTermsBtn}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+        </View>
+
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionTitle, { color: theme.text }]}>
             {strings.cardsCount(cards.length)}
@@ -350,6 +560,34 @@ export function DeckScreen({
                   <Text style={[styles.cardTerm, { color: theme.text }]}>
                     {card.term}
                   </Text>
+                  {card.topic || card.sourceTitle ? (
+                    <View style={styles.cardTagsRow}>
+                      {card.topic ? (
+                        <Text
+                          style={[
+                            styles.cardTagChip,
+                            {
+                              backgroundColor: theme.surfaceMuted,
+                              color: theme.accentText,
+                            },
+                          ]}
+                        >
+                          {card.topic}
+                        </Text>
+                      ) : null}
+                      {card.sourceTitle ? (
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.cardSourceTag,
+                            { color: theme.textMuted },
+                          ]}
+                        >
+                          {card.sourceTitle}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {card.pronunciation ? (
                     <Text
                       style={[
@@ -360,8 +598,11 @@ export function DeckScreen({
                       {card.pronunciation}
                     </Text>
                   ) : null}
-                  <Text style={[styles.cardTranslation, { color: theme.textMuted }]}>
-                    {card.translation}
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.cardTranslation, { color: theme.textMuted }]}
+                  >
+                    {card.matchText ? `${card.matchText} — ${card.translation}` : card.translation}
                   </Text>
                   <View style={styles.masteryRow}>
                     <View
@@ -491,15 +732,17 @@ export function DeckScreen({
                 ]}
               />
               <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                TRANSLATION
+                {isTerminology ? 'DEFINITION (EN)' : 'TRANSLATION'}
               </Text>
               <TextInput
                 value={editTranslation}
                 onChangeText={setEditTranslation}
-                placeholder="Translation"
+                multiline={isTerminology}
+                placeholder={isTerminology ? 'Full definition (EN)' : 'Translation'}
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.manualInput,
+                  isTerminology && styles.definitionInput,
                   {
                     backgroundColor: theme.background,
                     borderColor: theme.border,
@@ -507,6 +750,100 @@ export function DeckScreen({
                   },
                 ]}
               />
+              {(isTerminology ||
+                Boolean(editMatchText || editContext || editTopic || editTranslationRu || editTranslationKz)) && (
+                <>
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    CORE MEANING (SHORT)
+                  </Text>
+                  <TextInput
+                    value={editMatchText}
+                    onChangeText={setEditMatchText}
+                    placeholder="2-6 word summary"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.manualInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    TOPIC
+                  </Text>
+                  <TextInput
+                    value={editTopic}
+                    onChangeText={setEditTopic}
+                    placeholder="e.g. Linux, Networking, Biology"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.manualInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    IN CONTEXT / EXAMPLE
+                  </Text>
+                  <TextInput
+                    value={editContext}
+                    onChangeText={setEditContext}
+                    multiline
+                    placeholder="Example usage or source snippet"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.manualInput,
+                      styles.definitionInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    DEFINITION (RU)
+                  </Text>
+                  <TextInput
+                    value={editTranslationRu}
+                    onChangeText={setEditTranslationRu}
+                    multiline
+                    placeholder="Определение на русском"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.manualInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    DEFINITION (KZ)
+                  </Text>
+                  <TextInput
+                    value={editTranslationKz}
+                    onChangeText={setEditTranslationKz}
+                    multiline
+                    placeholder="Қазақша анықтама"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.manualInput,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                </>
+              )}
               <View style={styles.modalActions}>
                 <Pressable
                   accessibilityRole="button"
@@ -921,4 +1258,86 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   modalSaveText: { ...typography.label },
+  sourcesBox: {
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  sourcesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 40,
+  },
+  sourcesHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    flex: 1,
+  },
+  sourcesHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  sourcesTitle: { ...typography.bodyStrong },
+  addSourcePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+  },
+  addSourcePillText: { ...typography.caption },
+  sourcesBody: { marginTop: spacing.xs, gap: spacing.xs },
+  sourceEmpty: { ...typography.caption },
+  sourceItem: {
+    borderRadius: radii.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    gap: 6,
+  },
+  sourceItemTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  sourceItemTitle: { ...typography.label },
+  sourceItemMeta: { ...typography.caption },
+  sourceItemSummary: { ...typography.caption },
+  sourceTrashHit: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  extractMoreBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    marginTop: 2,
+  },
+  extractMoreText: { ...typography.caption },
+  cardTagsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: 4,
+    flexWrap: 'wrap',
+  },
+  cardTagChip: {
+    ...typography.caption,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.full,
+    overflow: 'hidden',
+  },
+  cardSourceTag: { ...typography.caption, maxWidth: 160 },
 });

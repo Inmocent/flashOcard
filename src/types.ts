@@ -1,4 +1,8 @@
 export type Language = 'Russian' | 'Kazakh' | 'English' | 'Other';
+export type DeckType = 'vocab' | 'terminology';
+export type SourceKind = 'photo' | 'pdf' | 'docx' | 'file' | 'url' | 'youtube' | 'text';
+export type GroundingMode = 'strict' | 'enrich';
+export type DefinitionLang = 'en' | 'ru' | 'kz';
 export type Tab = 'home' | 'study' | 'quests' | 'settings';
 export type Screen =
   | 'home'
@@ -25,6 +29,7 @@ export type Deck = {
   id: string;
   title: string;
   language: Language;
+  deckType?: DeckType;
   color: string;
   createdAt: string;
   bestMatchScore?: number;
@@ -35,12 +40,30 @@ export type Deck = {
   coverImageUrl?: string | null;
 };
 
+export type DeckSource = {
+  id: string;
+  deckId: string;
+  kind: SourceKind;
+  title: string;
+  url?: string;
+  summary: string;
+  extractedText: string;
+  cardCount: number;
+  createdAt: string;
+};
+
 export type Card = {
   id: string;
   deckId: string;
   term: string;
   pronunciation?: string;
   translation: string;
+  translationRu?: string;
+  translationKz?: string;
+  context?: string;
+  topic?: string;
+  sourceId?: string;
+  sourceTitle?: string;
   matchText?: string;
   quizDistractors?: string[];
   dueAt: number;
@@ -59,6 +82,10 @@ export type ScanCandidate = {
   pronunciation?: string;
   pronunciationIpa?: string;
   translation: string;
+  translationRu?: string;
+  translationKz?: string;
+  context?: string;
+  topic?: string;
   matchText?: string;
   quizDistractors?: string[];
   selected: boolean;
@@ -85,6 +112,11 @@ export type SkippedItem = {
 export type ScanReport = {
   source: 'proxy' | 'gemini' | 'openrouter' | 'ocr' | 'text';
   modelUsed?: string;
+  deckType?: DeckType;
+  sourceKind?: SourceKind;
+  sourceTitle?: string;
+  sourceUrl?: string;
+  sourceText?: string;
   suggestedDeckTitle: string;
   detectedLanguage: Language;
   overallSummary: string;
@@ -177,6 +209,7 @@ export type AppSettings = {
 export type SavedAppState = {
   decks: Deck[];
   cards: Card[];
+  sources?: DeckSource[];
   stats: ProfileStats;
   settings: AppSettings;
 };

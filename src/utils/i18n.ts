@@ -141,6 +141,41 @@ const EN = {
   notionTabPresets: 'Gallery',
   notionTabUrl: 'Link',
   notionTabDevice: 'Upload',
+
+  extractionModeLabel: 'STUDY TYPE & GROUNDING',
+  modeVocab: 'Vocabulary',
+  modeTerminology: 'Terminology',
+  groundingStrict: 'Strict Source Only',
+  groundingEnrich: 'Source + AI Enrich',
+  sourcePhoto: 'Photo',
+  sourceFile: 'File',
+  sourceLink: 'Link',
+  sourceText: 'Text',
+  pickFileBtn: 'Choose PDF, DOCX, TXT or MD',
+  changeFileBtn: 'Change file',
+  analyzeFileBtn: 'Extract from file',
+  urlOrYoutubeLabel: 'WEB ARTICLE OR YOUTUBE LINK',
+  analyzeUrlBtn: 'Extract from link',
+  analyzingSource: 'Extracting…',
+  pasteTerminologyPlaceholder:
+    'Paste lecture notes, definitions, or paragraphs with terms in context…',
+  aiExtractTextBtn: 'AI Extract All Terms',
+  curateNoticeText:
+    'All possible terms were extracted — uncheck or edit any you don’t need before saving.',
+  notebookSourcesTitle: (n: number) => `Notebook Sources (${n})`,
+  addSourceBtn: 'Add source',
+  notebookSourcesEmpty:
+    'Attach photos, PDFs, DOCX, web links, or YouTube videos to build a grounded study bank.',
+  cardsLabelShort: 'cards',
+  extractMoreTermsBtn: 'Extract more terms',
+  extractingMoreBusy: 'Extracting…',
+  defLangEn: 'EN Def',
+  defLangRu: 'RU Опр',
+  defLangKz: 'KZ Анықт',
+  showHintBtn: 'Show hint',
+  inContextLabel: 'IN CONTEXT / EXAMPLE',
+  explainCardBtn: 'Explain',
+  explainLoading: 'Asking source tutor…',
 };
 
 const RU: Strings = {
@@ -282,6 +317,41 @@ const RU: Strings = {
   notionTabPresets: 'Галерея',
   notionTabUrl: 'Ссылка',
   notionTabDevice: 'С устройства',
+
+  extractionModeLabel: 'РЕЖИМ И ИСТОЧНИК',
+  modeVocab: 'Словарь',
+  modeTerminology: 'Терминология',
+  groundingStrict: 'Только по источнику',
+  groundingEnrich: 'Источник + ИИ',
+  sourcePhoto: 'Фото',
+  sourceFile: 'Файл',
+  sourceLink: 'Ссылка',
+  sourceText: 'Текст',
+  pickFileBtn: 'Выбрать PDF, DOCX, TXT или MD',
+  changeFileBtn: 'Выбрать другой файл',
+  analyzeFileBtn: 'Извлечь из файла',
+  urlOrYoutubeLabel: 'СТАТЬЯ ИЛИ YOUTUBE-ССЫЛКА',
+  analyzeUrlBtn: 'Извлечь по ссылке',
+  analyzingSource: 'Извлечение…',
+  pasteTerminologyPlaceholder:
+    'Вставьте конспект, определения или абзацы с терминами в контексте…',
+  aiExtractTextBtn: 'ИИ: извлечь все термины',
+  curateNoticeText:
+    'Извлечены все возможные термины — снимите галочки с лишних или отредактируйте перед сохранением.',
+  notebookSourcesTitle: (n: number) => `Источники блокнота (${n})`,
+  addSourceBtn: 'Источник',
+  notebookSourcesEmpty:
+    'Добавьте фото, PDF, DOCX, веб-ссылку или YouTube-видео для базы знаний этой колоды.',
+  cardsLabelShort: 'карт.',
+  extractMoreTermsBtn: 'Извлечь ещё термины',
+  extractingMoreBusy: 'Извлечение…',
+  defLangEn: 'EN Опр',
+  defLangRu: 'RU Опр',
+  defLangKz: 'KZ Анықт',
+  showHintBtn: 'Подсказка',
+  inContextLabel: 'В КОНТЕКСТЕ / ПРИМЕР',
+  explainCardBtn: 'Объяснить',
+  explainLoading: 'ИИ анализирует источник…',
 };
 
 export function getLocale(appLanguage: 'English' | 'Русский'): AppLocale {

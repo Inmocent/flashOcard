@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -21,11 +22,12 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  analyzePhotoWithGemini,
   analyzePhotoWithOfflineOcr,
   analyzePhotoWithOpenRouter,
-  analyzePhotoWithProxy,
+  analyzeSourceWithGemini,
+  analyzeSourceWithProxy,
   buildReportFromText,
+  readPickedFileForAnalysis,
   resolveImageBase64,
 } from '../services/scanner';
 import {
@@ -39,23 +41,40 @@ import {
   AiProvider,
   Card,
   Deck,
+  DeckType,
+  GroundingMode,
   Language,
   ScanCandidate,
   ScanReport,
   SkippedItem,
   SkipReason,
+  SourceKind,
   ThemePreference,
 } from '../types';
 import { makeId } from '../utils/gamification';
 import { hapticSelection, hapticSuccess } from '../utils/haptics';
 import { Strings } from '../utils/i18n';
+import {
+  detectSourceKindFromFile,
+  detectSourceKindFromUrl,
+} from '../utils/reportParser';
 import { useAppTheme } from '../utils/useAppTheme';
+
+type SourceTab = 'photo' | 'file' | 'url' | 'text';
+
+type PickedFile = {
+  uri: string;
+  name: string;
+  mimeType?: string;
+  sourceKind: SourceKind;
+};
 
 type Props = {
   decks: Deck[];
   cards: Card[];
   initialDeckId: string;
   initialMode?: 'new' | 'existing';
+  initialReport?: ScanReport | null;
   userEmail?: string;
   userName?: string;
   aiProvider: AiProvider;
@@ -70,11 +89,23 @@ type Props = {
     existingDeckId: string;
     newDeckTitle: string;
     newDeckLanguage: Language;
+    newDeckType: DeckType;
     newDeckColor: string;
+    sourceMeta?: {
+      kind: SourceKind;
+      title: string;
+      url?: string;
+      summary: string;
+      extractedText: string;
+    };
     cardsToAdd: Array<{
       term: string;
       pronunciation?: string;
       translation: string;
+      translationRu?: string;
+      translationKz?: string;
+      context?: string;
+      topic?: string;
       matchText?: string;
       quizDistractors?: string[];
     }>;
@@ -86,6 +117,7 @@ export function ImportReportScreen({
   cards,
   initialDeckId,
   initialMode = 'new',
+  initialReport = null,
   userEmail,
   userName,
   aiProvider,
@@ -100,24 +132,38 @@ export function ImportReportScreen({
   const theme = useAppTheme(themePreference);
   const insets = useSafeAreaInsets();
 
-  const [step, setStep] = useState<'choose' | 'report'>('choose');
+  const initialDeckObj = decks.find((d) => d.id === initialDeckId);
+  const [step, setStep] = useState<'choose' | 'report'>(
+    initialReport ? 'report' : 'choose'
+  );
+  const [sourceTab, setSourceTab] = useState<SourceTab>('photo');
   const [targetMode, setTargetMode] = useState<'new' | 'existing'>(initialMode);
   const [targetDeckId, setTargetDeckId] = useState<string>(
     initialDeckId || decks[0]?.id || ''
   );
-  const [newDeckTitle, setNewDeckTitle] = useState('');
-  const [newDeckLanguage, setNewDeckLanguage] = useState<Language>('Russian');
+  const [newDeckTitle, setNewDeckTitle] = useState(
+    initialReport?.suggestedDeckTitle || ''
+  );
+  const [newDeckLanguage, setNewDeckLanguage] = useState<Language>(
+    initialReport?.detectedLanguage || 'Russian'
+  );
+  const [extractionMode, setExtractionMode] = useState<DeckType>(
+    initialReport?.deckType || initialDeckObj?.deckType || 'vocab'
+  );
+  const [grounding, setGrounding] = useState<GroundingMode>('enrich');
   const [newDeckColor] = useState(deckColors[decks.length % deckColors.length]);
 
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMimeType, setImageMimeType] = useState<string>('image/jpeg');
+  const [pickedFile, setPickedFile] = useState<PickedFile | null>(null);
+  const [sourceUrl, setSourceUrl] = useState('');
   const [pasteText, setPasteText] = useState('');
 
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzePct, setAnalyzePct] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [report, setReport] = useState<ScanReport | null>(null);
+  const [report, setReport] = useState<ScanReport | null>(initialReport);
   const [showRawPreview, setShowRawPreview] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -221,6 +267,72 @@ export function ImportReportScreen({
     }
   }
 
+  async function pickDocumentFile() {
+    hapticSelection();
+    setErrorMsg(null);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: [
+          'application/pdf',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'text/plain',
+          'text/markdown',
+          'text/*',
+        ],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const kind = detectSourceKindFromFile(asset.name || 'document', asset.mimeType);
+      setPickedFile({
+        uri: asset.uri,
+        name: asset.name || 'Document',
+        mimeType: asset.mimeType,
+        sourceKind: kind,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not open file picker.'
+      );
+    }
+  }
+
+  async function runUnifiedAiSource(payload: {
+    sourceKind: SourceKind;
+    base64?: string;
+    mimeType?: string;
+    fileName?: string;
+    text?: string;
+    url?: string;
+  }) {
+    const hasManagedProxy = aiProxyUrl.trim().length > 0;
+    const hasGemini = geminiApiKey.trim().length > 0;
+
+    if (hasManagedProxy && (aiProvider === 'proxy' || !hasGemini)) {
+      return analyzeSourceWithProxy({
+        ...payload,
+        extractionMode,
+        grounding,
+        proxyUrl: aiProxyUrl,
+        userEmail,
+        userName,
+        existingCards: existingCardsForCheck,
+      });
+    }
+    if (hasGemini) {
+      return analyzeSourceWithGemini({
+        ...payload,
+        extractionMode,
+        grounding,
+        geminiApiKey,
+        existingCards: existingCardsForCheck,
+      });
+    }
+    throw new Error(
+      'Connect Managed AI Proxy or a Gemini API key in Settings to extract from this source.'
+    );
+  }
+
   async function runPhotoAnalysis() {
     if (!imageUri || analyzing) return;
     setAnalyzing(true);
@@ -237,23 +349,21 @@ export function ImportReportScreen({
         if (b64) {
           try {
             if (hasManagedProxy && (aiProvider === 'proxy' || (!hasGemini && !hasOpenRouter))) {
-              const proxyReport = await analyzePhotoWithProxy({
+              const proxyReport = await runUnifiedAiSource({
+                sourceKind: 'photo',
                 base64: b64,
                 mimeType: imageMimeType,
-                proxyUrl: aiProxyUrl,
-                userEmail,
-                userName,
-                existingCards: existingCardsForCheck,
+                fileName: 'Scanned Photo',
               });
               applyReport(proxyReport);
               return;
             }
             if (aiProvider === 'gemini' && hasGemini) {
-              const aiReport = await analyzePhotoWithGemini({
+              const aiReport = await runUnifiedAiSource({
+                sourceKind: 'photo',
                 base64: b64,
                 mimeType: imageMimeType,
-                apiKey: geminiApiKey,
-                existingCards: existingCardsForCheck,
+                fileName: 'Scanned Photo',
               });
               applyReport(aiReport);
               return;
@@ -301,6 +411,91 @@ export function ImportReportScreen({
     }
   }
 
+  async function runFileAnalysis() {
+    if (!pickedFile || analyzing) return;
+    setAnalyzing(true);
+    setErrorMsg(null);
+    startSimulatedProgress();
+    try {
+      const content = await readPickedFileForAnalysis({
+        uri: pickedFile.uri,
+        fileName: pickedFile.name,
+        mimeType: pickedFile.mimeType,
+        sourceKind: pickedFile.sourceKind,
+      });
+      const aiReport = await runUnifiedAiSource({
+        sourceKind: pickedFile.sourceKind,
+        base64: content.base64,
+        text: content.text,
+        mimeType: pickedFile.mimeType,
+        fileName: pickedFile.name,
+      });
+      applyReport(aiReport);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not analyze file.'
+      );
+    } finally {
+      stopSimulatedProgress();
+      setAnalyzing(false);
+    }
+  }
+
+  async function runUrlAnalysis() {
+    const trimmed = sourceUrl.trim();
+    if (!trimmed || analyzing) {
+      Alert.alert('Enter a link', 'Paste a webpage or YouTube URL first.');
+      return;
+    }
+    const normalizedUrl = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const detectedKind = detectSourceKindFromUrl(normalizedUrl);
+    setAnalyzing(true);
+    setErrorMsg(null);
+    startSimulatedProgress();
+    try {
+      const aiReport = await runUnifiedAiSource({
+        sourceKind: detectedKind,
+        url: normalizedUrl,
+      });
+      applyReport(aiReport);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not fetch or analyze URL.'
+      );
+    } finally {
+      stopSimulatedProgress();
+      setAnalyzing(false);
+    }
+  }
+
+  async function runAiTextAnalysis() {
+    const trimmed = pasteText.trim();
+    if (!trimmed || analyzing) {
+      Alert.alert('Paste text first', 'Enter notes, paragraphs, or a word list.');
+      return;
+    }
+    setAnalyzing(true);
+    setErrorMsg(null);
+    startSimulatedProgress();
+    try {
+      const aiReport = await runUnifiedAiSource({
+        sourceKind: 'text',
+        text: trimmed,
+        fileName: 'Pasted Notes',
+      });
+      applyReport(aiReport);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'AI text extraction failed.'
+      );
+    } finally {
+      stopSimulatedProgress();
+      setAnalyzing(false);
+    }
+  }
+
   function runTextAnalysis() {
     if (!pasteText.trim()) {
       Alert.alert('Paste text first', 'Enter term — translation pairs.');
@@ -308,12 +503,24 @@ export function ImportReportScreen({
     }
     setErrorMsg(null);
     const textReport = buildReportFromText(pasteText, existingCardsForCheck, 'text');
+    textReport.deckType = extractionMode;
+    textReport.sourceKind = 'text';
+    textReport.sourceTitle = 'Pasted Text';
+    textReport.sourceText = pasteText.slice(0, 24000);
     applyReport(textReport);
   }
 
   function updateCandidate(
     id: string,
-    field: 'term' | 'pronunciation' | 'translation',
+    field:
+      | 'term'
+      | 'pronunciation'
+      | 'translation'
+      | 'translationRu'
+      | 'translationKz'
+      | 'matchText'
+      | 'context'
+      | 'topic',
     value: string
   ) {
     setReport((prev) =>
@@ -438,16 +645,32 @@ export function ImportReportScreen({
 
   function executeSave() {
     setConfirmOpen(false);
+    const resolvedDeckType = report?.deckType || extractionMode;
     onConfirmSave({
       mode: targetMode,
       existingDeckId: targetDeckId,
       newDeckTitle: newDeckTitle.trim() || 'Scanned Deck',
-      newDeckLanguage,
+      newDeckLanguage:
+        resolvedDeckType === 'terminology' ? 'English' : newDeckLanguage,
+      newDeckType: resolvedDeckType,
       newDeckColor,
+      sourceMeta: report
+        ? {
+            kind: report.sourceKind || 'text',
+            title: report.sourceTitle || report.suggestedDeckTitle || 'Source',
+            url: report.sourceUrl,
+            summary: report.overallSummary,
+            extractedText: report.sourceText || report.rawText || '',
+          }
+        : undefined,
       cardsToAdd: validSelected.map((c) => ({
         term: c.term.trim(),
         pronunciation: c.pronunciation?.trim() || undefined,
         translation: c.translation.trim(),
+        translationRu: c.translationRu?.trim() || undefined,
+        translationKz: c.translationKz?.trim() || undefined,
+        context: c.context?.trim() || undefined,
+        topic: c.topic?.trim() || undefined,
         matchText: c.matchText?.trim() || undefined,
         quizDistractors: c.quizDistractors?.length ? c.quizDistractors : undefined,
       })),
@@ -660,7 +883,10 @@ export function ImportReportScreen({
                             borderColor: active ? theme.accent : theme.border,
                           },
                         ]}
-                        onPress={() => setTargetDeckId(deck.id)}
+                        onPress={() => {
+                          setTargetDeckId(deck.id);
+                          if (deck.deckType) setExtractionMode(deck.deckType);
+                        }}
                       >
                         <Text
                           style={[
@@ -679,62 +905,371 @@ export function ImportReportScreen({
               )}
             </View>
 
-            <View style={styles.photoBtnRow}>
-              <Pressable
-                accessibilityRole="button"
-                style={[
-                  styles.photoActionBtn,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}
-                onPress={() => pickPhoto(true)}
-              >
-                <Ionicons
-                  name="camera-outline"
-                  size={24}
-                  color={theme.accentText}
-                />
-                <Text style={[styles.photoActionTitle, { color: theme.text }]}>
-                  {strings.takePhoto}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={[
-                  styles.photoActionBtn,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}
-                onPress={() => pickPhoto(false)}
-              >
-                <Ionicons
-                  name="images-outline"
-                  size={24}
-                  color={theme.accentText}
-                />
-                <Text style={[styles.photoActionTitle, { color: theme.text }]}>
-                  {strings.fromGallery}
-                </Text>
-              </Pressable>
+            {/* NOTEBOOK CONTROLS: DECK TYPE & GROUNDING */}
+            <View
+              style={[
+                styles.cardBox,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.boxLabel, { color: theme.textMuted }]}>
+                {strings.extractionModeLabel}
+              </Text>
+              <View style={styles.segmentRow}>
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: extractionMode === 'vocab' }}
+                  style={[
+                    styles.segmentBtn,
+                    {
+                      backgroundColor:
+                        extractionMode === 'vocab'
+                          ? theme.accent
+                          : theme.surfaceMuted,
+                      borderColor:
+                        extractionMode === 'vocab' ? theme.accent : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    hapticSelection();
+                    setExtractionMode('vocab');
+                  }}
+                >
+                  <Ionicons
+                    name="language-outline"
+                    size={18}
+                    color={
+                      extractionMode === 'vocab' ? theme.onAccent : theme.text
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.segmentText,
+                      {
+                        color:
+                          extractionMode === 'vocab'
+                            ? theme.onAccent
+                            : theme.text,
+                      },
+                    ]}
+                  >
+                    {strings.modeVocab}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{
+                    selected: extractionMode === 'terminology',
+                  }}
+                  style={[
+                    styles.segmentBtn,
+                    {
+                      backgroundColor:
+                        extractionMode === 'terminology'
+                          ? theme.accent
+                          : theme.surfaceMuted,
+                      borderColor:
+                        extractionMode === 'terminology'
+                          ? theme.accent
+                          : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    hapticSelection();
+                    setExtractionMode('terminology');
+                  }}
+                >
+                  <Ionicons
+                    name="school-outline"
+                    size={18}
+                    color={
+                      extractionMode === 'terminology'
+                        ? theme.onAccent
+                        : theme.text
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.segmentText,
+                      {
+                        color:
+                          extractionMode === 'terminology'
+                            ? theme.onAccent
+                            : theme.text,
+                      },
+                    ]}
+                  >
+                    {strings.modeTerminology}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={[styles.chipRow, { marginTop: spacing.xs }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.langChip,
+                    {
+                      backgroundColor:
+                        grounding === 'strict'
+                          ? theme.accentSoft
+                          : theme.surfaceMuted,
+                      borderColor:
+                        grounding === 'strict' ? theme.accent : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    hapticSelection();
+                    setGrounding('strict');
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.langChipText,
+                      {
+                        color:
+                          grounding === 'strict'
+                            ? theme.accentText
+                            : theme.textMuted,
+                      },
+                    ]}
+                  >
+                    {strings.groundingStrict}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.langChip,
+                    {
+                      backgroundColor:
+                        grounding === 'enrich'
+                          ? theme.accentSoft
+                          : theme.surfaceMuted,
+                      borderColor:
+                        grounding === 'enrich' ? theme.accent : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    hapticSelection();
+                    setGrounding('enrich');
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.langChipText,
+                      {
+                        color:
+                          grounding === 'enrich'
+                            ? theme.accentText
+                            : theme.textMuted,
+                      },
+                    ]}
+                  >
+                    {strings.groundingEnrich}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
-            {imageUri && (
+            {/* MULTI-SOURCE HUB TABS */}
+            <View style={styles.sourceTabsRow}>
+              {(
+                [
+                  { id: 'photo', icon: 'camera-outline', label: strings.sourcePhoto },
+                  { id: 'file', icon: 'document-text-outline', label: strings.sourceFile },
+                  { id: 'url', icon: 'link-outline', label: strings.sourceLink },
+                  { id: 'text', icon: 'create-outline', label: strings.sourceText },
+                ] as const
+              ).map((item) => {
+                const active = sourceTab === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    style={[
+                      styles.sourceTabBtn,
+                      {
+                        backgroundColor: active
+                          ? theme.accentSoft
+                          : theme.surface,
+                        borderColor: active ? theme.accent : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      hapticSelection();
+                      setSourceTab(item.id);
+                      setErrorMsg(null);
+                    }}
+                  >
+                    <Ionicons
+                      name={item.icon}
+                      size={20}
+                      color={active ? theme.accentText : theme.textMuted}
+                    />
+                    <Text
+                      style={[
+                        styles.sourceTabText,
+                        { color: active ? theme.accentText : theme.textMuted },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {sourceTab === 'photo' && (
+              <>
+                <View style={styles.photoBtnRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.photoActionBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                    onPress={() => pickPhoto(true)}
+                  >
+                    <Ionicons
+                      name="camera-outline"
+                      size={24}
+                      color={theme.accentText}
+                    />
+                    <Text style={[styles.photoActionTitle, { color: theme.text }]}>
+                      {strings.takePhoto}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.photoActionBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                    onPress={() => pickPhoto(false)}
+                  >
+                    <Ionicons
+                      name="images-outline"
+                      size={24}
+                      color={theme.accentText}
+                    />
+                    <Text style={[styles.photoActionTitle, { color: theme.text }]}>
+                      {strings.fromGallery}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {imageUri && (
+                  <View
+                    style={[
+                      styles.previewCard,
+                      { backgroundColor: theme.surface, borderColor: theme.accent },
+                    ]}
+                  >
+                    <View style={styles.previewTop}>
+                      <Image
+                        source={{ uri: imageUri }}
+                        style={[
+                          styles.previewImg,
+                          { backgroundColor: theme.surfaceMuted },
+                        ]}
+                      />
+                      <View style={styles.grow}>
+                        <Text style={[styles.previewTitle, { color: theme.text }]}>
+                          {strings.photoReady}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          style={[
+                            styles.primaryBtn,
+                            { backgroundColor: theme.accent },
+                            analyzing && styles.btnDisabled,
+                          ]}
+                          disabled={analyzing}
+                          onPress={runPhotoAnalysis}
+                        >
+                          <Ionicons
+                            name="scan-outline"
+                            size={18}
+                            color={theme.onAccent}
+                          />
+                          <Text
+                            style={[styles.primaryBtnText, { color: theme.onAccent }]}
+                          >
+                            {analyzing ? strings.analyzingPhoto : strings.analyzePhoto}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  </View>
+                )}
+              </>
+            )}
+
+            {sourceTab === 'file' && (
               <View
                 style={[
-                  styles.previewCard,
-                  { backgroundColor: theme.surface, borderColor: theme.accent },
+                  styles.cardBox,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
                 ]}
               >
-                <View style={styles.previewTop}>
-                  <Image
-                    source={{ uri: imageUri }}
-                    style={[
-                      styles.previewImg,
-                      { backgroundColor: theme.surfaceMuted },
-                    ]}
+                <Text style={[styles.boxLabel, { color: theme.textMuted }]}>
+                  PDF · DOCX · TXT · MD
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.secondaryBtn,
+                    {
+                      backgroundColor: theme.surfaceMuted,
+                      borderColor: theme.border,
+                      marginBottom: pickedFile ? spacing.sm : 0,
+                    },
+                  ]}
+                  onPress={pickDocumentFile}
+                >
+                  <Ionicons
+                    name="cloud-upload-outline"
+                    size={20}
+                    color={theme.accentText}
                   />
-                  <View style={styles.grow}>
-                    <Text style={[styles.previewTitle, { color: theme.text }]}>
-                      {strings.photoReady}
-                    </Text>
+                  <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                    {pickedFile ? strings.changeFileBtn : strings.pickFileBtn}
+                  </Text>
+                </Pressable>
+
+                {pickedFile && (
+                  <View style={styles.pickedFileWrap}>
+                    <View
+                      style={[
+                        styles.pickedFileBadge,
+                        {
+                          backgroundColor: theme.background,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name="document-attach-outline"
+                        size={20}
+                        color={theme.accentText}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.pickedFileName, { color: theme.text }]}
+                      >
+                        {pickedFile.name}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.confText,
+                          { color: theme.accentText, textTransform: 'uppercase' },
+                        ]}
+                      >
+                        {pickedFile.sourceKind}
+                      </Text>
+                    </View>
                     <Pressable
                       accessibilityRole="button"
                       style={[
@@ -743,52 +1278,199 @@ export function ImportReportScreen({
                         analyzing && styles.btnDisabled,
                       ]}
                       disabled={analyzing}
-                      onPress={runPhotoAnalysis}
+                      onPress={runFileAnalysis}
                     >
                       <Ionicons
-                        name="scan-outline"
+                        name="sparkles-outline"
                         size={18}
                         color={theme.onAccent}
                       />
                       <Text
                         style={[styles.primaryBtnText, { color: theme.onAccent }]}
                       >
-                        {analyzing ? strings.analyzingPhoto : strings.analyzePhoto}
+                        {analyzing ? strings.analyzingSource : strings.analyzeFileBtn}
                       </Text>
                     </Pressable>
                   </View>
-                </View>
+                )}
+              </View>
+            )}
 
-                {analyzing && (
-                  <View style={styles.progressWrap}>
-                    <View style={styles.progressLabels}>
-                      <Text style={[styles.progressStage, { color: theme.textMuted }]}>
-                        {analyzePct < 35
-                          ? 'Uploading'
-                          : analyzePct < 75
-                          ? 'Reading words'
-                          : 'Building report'}
-                      </Text>
-                      <Text style={[styles.progressPctText, { color: theme.accentText }]}>
-                        {analyzePct}%
-                      </Text>
-                    </View>
+            {sourceTab === 'url' && (
+              <View
+                style={[
+                  styles.cardBox,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.boxLabel, { color: theme.textMuted }]}>
+                    {strings.urlOrYoutubeLabel}
+                  </Text>
+                  {sourceUrl.trim().length > 4 && (
                     <View
                       style={[
-                        styles.progressTrack,
-                        { backgroundColor: theme.surfaceMuted },
+                        styles.noteBadge,
+                        { backgroundColor: theme.accentSoft },
                       ]}
                     >
-                      <Animated.View
-                        style={[
-                          styles.progressFill,
-                          { backgroundColor: theme.accent },
-                          progressFillStyle,
-                        ]}
+                      <Ionicons
+                        name={
+                          detectSourceKindFromUrl(sourceUrl) === 'youtube'
+                            ? 'logo-youtube'
+                            : 'globe-outline'
+                        }
+                        size={12}
+                        color={theme.accentText}
                       />
+                      <Text
+                        style={[styles.noteBadgeText, { color: theme.accentText }]}
+                      >
+                        {detectSourceKindFromUrl(sourceUrl) === 'youtube'
+                          ? 'YouTube'
+                          : 'Web'}
+                      </Text>
                     </View>
-                  </View>
-                )}
+                  )}
+                </View>
+                <TextInput
+                  value={sourceUrl}
+                  onChangeText={setSourceUrl}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  placeholder="https://... or youtube.com/watch?v=..."
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: theme.border,
+                      color: theme.text,
+                      marginBottom: spacing.sm,
+                    },
+                  ]}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.primaryBtn,
+                    { backgroundColor: theme.accent },
+                    analyzing && styles.btnDisabled,
+                  ]}
+                  disabled={analyzing}
+                  onPress={runUrlAnalysis}
+                >
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={18}
+                    color={theme.onAccent}
+                  />
+                  <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>
+                    {analyzing ? strings.analyzingSource : strings.analyzeUrlBtn}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            {sourceTab === 'text' && (
+              <View style={styles.textTabWrap}>
+                <TextInput
+                  multiline
+                  value={pasteText}
+                  onChangeText={setPasteText}
+                  placeholder={
+                    extractionMode === 'terminology'
+                      ? strings.pasteTerminologyPlaceholder
+                      : strings.pastePlaceholder
+                  }
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    styles.textArea,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: theme.border,
+                      color: theme.text,
+                    },
+                  ]}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.primaryBtn,
+                    { backgroundColor: theme.accent, marginBottom: spacing.xs },
+                    analyzing && styles.btnDisabled,
+                  ]}
+                  disabled={analyzing}
+                  onPress={runAiTextAnalysis}
+                >
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={18}
+                    color={theme.onAccent}
+                  />
+                  <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>
+                    {analyzing ? strings.analyzingSource : strings.aiExtractTextBtn}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[
+                    styles.secondaryBtn,
+                    {
+                      backgroundColor: theme.surfaceMuted,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  onPress={runTextAnalysis}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                    {strings.createFromText}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            {analyzing && (
+              <View
+                style={[
+                  styles.cardBox,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: theme.accent,
+                    marginTop: spacing.xs,
+                  },
+                ]}
+              >
+                <View style={styles.progressLabels}>
+                  <Text style={[styles.progressStage, { color: theme.textMuted }]}>
+                    {analyzePct < 35
+                      ? 'Reading source'
+                      : analyzePct < 75
+                      ? 'Extracting all terms'
+                      : 'Building study cards'}
+                  </Text>
+                  <Text
+                    style={[styles.progressPctText, { color: theme.accentText }]}
+                  >
+                    {analyzePct}%
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.progressTrack,
+                    { backgroundColor: theme.surfaceMuted },
+                  ]}
+                >
+                  <Animated.View
+                    style={[
+                      styles.progressFill,
+                      { backgroundColor: theme.accent },
+                      progressFillStyle,
+                    ]}
+                  />
+                </View>
               </View>
             )}
 
@@ -806,32 +1488,6 @@ export function ImportReportScreen({
                 </Text>
               </View>
             )}
-
-            <TextInput
-              multiline
-              value={pasteText}
-              onChangeText={setPasteText}
-              placeholder={strings.pastePlaceholder}
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.input,
-                styles.textArea,
-                {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                  color: theme.text,
-                },
-              ]}
-            />
-            <Pressable
-              accessibilityRole="button"
-              style={[styles.secondaryBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-              onPress={runTextAnalysis}
-            >
-              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
-                {strings.createFromText}
-              </Text>
-            </Pressable>
           </>
         ) : report ? (
           <>
@@ -995,7 +1651,10 @@ export function ImportReportScreen({
                             borderColor: active ? theme.accent : theme.border,
                           },
                         ]}
-                        onPress={() => setTargetDeckId(deck.id)}
+                        onPress={() => {
+                          setTargetDeckId(deck.id);
+                          if (deck.deckType) setExtractionMode(deck.deckType);
+                        }}
                       >
                         <Text
                           style={[
@@ -1056,6 +1715,26 @@ export function ImportReportScreen({
                 ) : null}
               </View>
             )}
+
+            {/* CURATE / MODIFY NOTIFICATION BANNER */}
+            <View
+              style={[
+                styles.curateNotice,
+                {
+                  backgroundColor: theme.accentSoft,
+                  borderColor: theme.accent,
+                },
+              ]}
+            >
+              <Ionicons
+                name="options-outline"
+                size={20}
+                color={theme.accentText}
+              />
+              <Text style={[styles.curateNoticeText, { color: theme.text }]}>
+                {strings.curateNoticeText}
+              </Text>
+            </View>
 
             {/* TO ADD */}
             <View style={styles.sectionHeaderRow}>
@@ -1255,7 +1934,12 @@ export function ImportReportScreen({
                     onChangeText={(val) =>
                       updateCandidate(item.id, 'translation', val)
                     }
-                    placeholder="Translation"
+                    multiline={(report.deckType || extractionMode) === 'terminology'}
+                    placeholder={
+                      (report.deckType || extractionMode) === 'terminology'
+                        ? 'Full Definition (EN)'
+                        : 'Translation'
+                    }
                     placeholderTextColor={theme.textMuted}
                     style={[
                       styles.rowInput,
@@ -1267,6 +1951,127 @@ export function ImportReportScreen({
                       },
                     ]}
                   />
+                  {((report.deckType || extractionMode) === 'terminology' ||
+                    Boolean(item.matchText || item.context || item.topic)) && (
+                    <View style={styles.termExtrasWrap}>
+                      {item.topic ? (
+                        <View
+                          style={[
+                            styles.topicChip,
+                            {
+                              backgroundColor: theme.surfaceMuted,
+                              borderColor: theme.border,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name="pricetag-outline"
+                            size={12}
+                            color={theme.accentText}
+                          />
+                          <Text
+                            style={[
+                              styles.topicChipText,
+                              { color: theme.accentText },
+                            ]}
+                          >
+                            {item.topic}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <TextInput
+                        value={item.matchText ?? ''}
+                        onChangeText={(val) =>
+                          updateCandidate(item.id, 'matchText', val)
+                        }
+                        placeholder="Core meaning (short 1-liner)"
+                        placeholderTextColor={theme.textMuted}
+                        style={[
+                          styles.rowInput,
+                          {
+                            marginTop: spacing.xs,
+                            backgroundColor: theme.background,
+                            borderColor: theme.border,
+                            color: theme.accentText,
+                          },
+                        ]}
+                      />
+                      <TextInput
+                        value={item.context ?? ''}
+                        onChangeText={(val) =>
+                          updateCandidate(item.id, 'context', val)
+                        }
+                        multiline
+                        placeholder="In context / example (optional)"
+                        placeholderTextColor={theme.textMuted}
+                        style={[
+                          styles.rowInput,
+                          {
+                            marginTop: spacing.xs,
+                            backgroundColor: theme.background,
+                            borderColor: theme.border,
+                            color: theme.textMuted,
+                          },
+                        ]}
+                      />
+                      {(item.translationRu || item.translationKz) && (
+                        <View style={styles.altLangPillsRow}>
+                          {item.translationRu ? (
+                            <View
+                              style={[
+                                styles.altLangPill,
+                                { backgroundColor: theme.surfaceMuted },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.altLangTag,
+                                  { color: theme.accentText },
+                                ]}
+                              >
+                                RU
+                              </Text>
+                              <Text
+                                numberOfLines={2}
+                                style={[
+                                  styles.altLangPreview,
+                                  { color: theme.textMuted },
+                                ]}
+                              >
+                                {item.translationRu}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {item.translationKz ? (
+                            <View
+                              style={[
+                                styles.altLangPill,
+                                { backgroundColor: theme.surfaceMuted },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.altLangTag,
+                                  { color: theme.accentText },
+                                ]}
+                              >
+                                KZ
+                              </Text>
+                              <Text
+                                numberOfLines={2}
+                                style={[
+                                  styles.altLangPreview,
+                                  { color: theme.textMuted },
+                                ]}
+                              >
+                                {item.translationKz}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      )}
+                    </View>
+                  )}
                 </View>
               </View>
             ))}
@@ -1840,4 +2645,65 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   modalConfirmText: { ...typography.bodyStrong },
+  sourceTabsRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  sourceTabBtn: {
+    flex: 1,
+    minHeight: 56,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+  },
+  sourceTabText: { ...typography.caption },
+  pickedFileWrap: { gap: spacing.xs },
+  pickedFileBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    minHeight: 48,
+  },
+  pickedFileName: { ...typography.label, flex: 1 },
+  textTabWrap: { gap: spacing.xs },
+  curateNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  curateNoticeText: { ...typography.caption, flex: 1 },
+  termExtrasWrap: { marginTop: spacing.xs },
+  topicChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 4,
+  },
+  topicChipText: { ...typography.caption },
+  altLangPillsRow: { gap: 6, marginTop: spacing.xs },
+  altLangPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.xs,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 6,
+  },
+  altLangTag: { ...typography.numeric, fontSize: 12 },
+  altLangPreview: { ...typography.caption, flex: 1 },
 });
