@@ -586,6 +586,7 @@ export type HeatmapCell = {
   count: number;
   level: 0 | 1 | 2 | 3 | 4;
   isToday: boolean;
+  isFuture: boolean;
   label: string;
 };
 
@@ -628,7 +629,7 @@ export function buildHeatmapMatrix(
   activityByDate: Record<string, number>,
   weeks = 12,
   now = new Date(),
-  startDateKey?: string
+  _startDateKey?: string
 ): HeatmapWeekColumn[] {
   const todayKey = getDateKey(now);
   const todayMid = new Date(
@@ -642,29 +643,10 @@ export function buildHeatmapMatrix(
   );
   const todayMonday = getMondayOfWeek(todayMid);
 
-  // Rolling N-week start if history spans longer than N weeks.
-  const rollingStartMonday = new Date(todayMonday);
-  rollingStartMonday.setDate(todayMonday.getDate() - (weeks - 1) * 7);
-
-  // Anchor left column (col 0) to the user's earliest activity / join date so streaks grow left -> right.
-  let earliest = todayMid;
-  const candidateKeys: string[] = [];
-  if (startDateKey) candidateKeys.push(startDateKey);
-  for (const [k, count] of Object.entries(activityByDate)) {
-    if (count > 0) candidateKeys.push(k);
-  }
-  for (const key of candidateKeys) {
-    const parsed = parseDateKeyLocal(key);
-    if (parsed && parsed.getTime() < earliest.getTime()) {
-      earliest = parsed;
-    }
-  }
-
-  const earliestMonday = getMondayOfWeek(earliest);
-  const start =
-    earliestMonday.getTime() > rollingStartMonday.getTime()
-      ? earliestMonday
-      : rollingStartMonday;
+  // Standard GitHub / Monkeytype rolling heatmap:
+  // Rightmost column is the current week (containing today); past weeks extend to the left.
+  const start = new Date(todayMonday);
+  start.setDate(todayMonday.getDate() - (weeks - 1) * 7);
 
   const columns: HeatmapWeekColumn[] = [];
   let prevMonth = -1;
@@ -691,6 +673,7 @@ export function buildHeatmapMatrix(
         count,
         level,
         isToday: key === todayKey,
+        isFuture,
         label: `${SHORT_MONTHS[cellDate.getMonth()]} ${cellDate.getDate()}`,
       });
     }
@@ -788,5 +771,305 @@ export function recordSessionActivity(
           [dayKey]: nextDayCount,
         },
     recentSessions: [entry, ...(stats.recentSessions ?? [])].slice(0, 20),
+  };
+}
+
+/**
+ * Condenses long terminology definitions (e.g. cybersecurity commands) into a
+ * scannable Matchmaking tile label when the card doesn't already have an
+ * AI-generated `matchText`.
+ */
+export function compactMatchText(
+  card: Pick<Card, 'translation' | 'matchText'>,
+  maxChars = 46
+): string {
+  const explicit = card.matchText?.trim();
+  if (explicit) return explicit;
+
+  const raw = card.translation.replace(/\s+/g, ' ').trim();
+  if (raw.length <= maxChars) return raw;
+
+  // Strip parenthetical clarifications first (e.g. "(superuser)", "(764)")
+  const withoutParens = raw.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+  if (withoutParens.length <= maxChars && withoutParens.length >= 12) {
+    return withoutParens;
+  }
+
+  // Try the primary clause before a comma, semicolon, or period
+  const firstClause = withoutParens.split(/[;,.]/)[0]?.trim() ?? withoutParens;
+  if (firstClause.length >= 14 && firstClause.length <= maxChars) {
+    return firstClause;
+  }
+
+  // Word-boundary trim with ellipsis
+  const candidate = firstClause.length > maxChars ? firstClause : withoutParens;
+  const sliced = candidate.slice(0, maxChars - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const trimmed = lastSpace > 12 ? sliced.slice(0, lastSpace) : sliced;
+  return `${trimmed.replace(/[,;:\-–]+$/, '').trim()}…`;
+}
+
+type ScriptKind = 'cyrillic' | 'latin' | 'mixed';
+
+function detectScriptKind(text: string): ScriptKind {
+  const cyr = (text.match(/[\u0400-\u04FF]/g) ?? []).length;
+  const lat = (text.match(/[A-Za-z]/g) ?? []).length;
+  if (cyr === 0 && lat === 0) return 'mixed';
+  if (cyr > 0 && lat === 0) return 'cyrillic';
+  if (lat > 0 && cyr === 0) return 'latin';
+  const ratio = cyr / (cyr + lat);
+  if (ratio >= 0.7) return 'cyrillic';
+  if (ratio <= 0.3) return 'latin';
+  return 'mixed';
+}
+
+function tokenizeContextWords(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z\u0400-\u04FF0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  return new Set(words);
+}
+
+/**
+ * Builds 4 challenging, context-coherent multiple-choice options for a Quiz card.
+ * Priority:
+ *  1) AI-generated `card.quizDistractors` (same-domain, same-language).
+ *  2) Same-deck cards ranked by script match, similar length, and shared context words.
+ *  3) Cross-deck fallback ONLY if the deck has fewer than 4 unique answers,
+ *     strictly preferring the same script and closest text length so irrelevant
+ *     mixed-language words never make answers trivially guessable.
+ */
+export function buildSmartQuizOptions(
+  card: Card,
+  allCards: Card[],
+  rng: () => number = Math.random
+): string[] {
+  const answer = card.translation.trim();
+  const seen = new Set<string>([answer.toLowerCase()]);
+  const distractors: string[] = [];
+
+  // 1) AI-generated distractors first
+  if (Array.isArray(card.quizDistractors)) {
+    for (const d of card.quizDistractors) {
+      const cleaned = d.trim();
+      const key = cleaned.toLowerCase();
+      if (cleaned && !seen.has(key)) {
+        seen.add(key);
+        distractors.push(cleaned);
+        if (distractors.length === 3) break;
+      }
+    }
+  }
+
+  if (distractors.length < 3) {
+    const answerScript = detectScriptKind(answer);
+    const answerTokens = tokenizeContextWords(answer);
+    const answerLen = Math.max(1, answer.length);
+
+    const scoreCandidate = (candidate: Card, sameDeck: boolean): number => {
+      const text = candidate.translation.trim();
+      const script = detectScriptKind(text);
+      const scriptMatch =
+        script === answerScript ? 100 : script === 'mixed' || answerScript === 'mixed' ? 35 : -120;
+
+      // Length similarity: 0..40 points (penalize huge length mismatch)
+      const lenRatio = Math.min(text.length, answerLen) / Math.max(text.length, answerLen);
+      const lengthScore = Math.round(lenRatio * 40);
+
+      // Shared context vocabulary: up to 35 points so options feel semantically close
+      const tokens = tokenizeContextWords(text);
+      let shared = 0;
+      for (const w of tokens) {
+        if (answerTokens.has(w)) shared += 1;
+      }
+      const overlapScore = Math.min(35, shared * 10);
+
+      // Small jitter so repeated quizzes still vary slightly among equally hard distractors
+      const jitter = rng() * 14;
+      const deckBonus = sameDeck ? 200 : 0;
+
+      return deckBonus + scriptMatch + lengthScore + overlapScore + jitter;
+    };
+
+    const candidates = allCards
+      .filter((c) => c.id !== card.id && c.translation.trim().length > 0)
+      .map((c) => ({
+        text: c.translation.trim(),
+        score: scoreCandidate(c, c.deckId === card.deckId),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    for (const item of candidates) {
+      const key = item.text.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        distractors.push(item.text);
+        if (distractors.length === 3) break;
+      }
+    }
+  }
+
+  // Fisher-Yates shuffle with provided rng
+  const result = [answer, ...distractors];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+export type YearCalendarColumn = {
+  colIndex: number;
+  monthLabel: string | null;
+  days: HeatmapCell[];
+};
+
+/**
+ * Builds a continuous 1-year calendar timeline (Jan 1 -> Dec 31 of `year`)
+ * with NO separation gaps between months and NO awkward weekday row-2 offset.
+ * Days flow sequentially from Jan 1 (row 0, col 0) through Dec 31.
+ */
+export function buildYearCalendarHeatmap(
+  activityByDate: Record<string, number>,
+  year: number,
+  now = new Date()
+): { columns: YearCalendarColumn[]; totalCount: number; activeDays: number } {
+  const todayKey = getDateKey(now);
+  const todayMid = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+
+  const jan1 = new Date(year, 0, 1, 12, 0, 0, 0);
+  const dec31 = new Date(year, 11, 31, 12, 0, 0, 0);
+  const totalDays =
+    Math.round((dec31.getTime() - jan1.getTime()) / DAY_MS) + 1;
+
+  const columns: YearCalendarColumn[] = [];
+  let totalCount = 0;
+  let activeDays = 0;
+  let prevMonth = -1;
+
+  const numCols = Math.ceil(totalDays / 7);
+  for (let col = 0; col < numCols; col += 1) {
+    const days: HeatmapCell[] = [];
+    let colMonthLabel: string | null = null;
+
+    for (let row = 0; row < 7; row += 1) {
+      const dayIdx = col * 7 + row;
+      if (dayIdx >= totalDays) break;
+
+      const d = new Date(year, 0, 1 + dayIdx, 12, 0, 0, 0);
+      const m = d.getMonth();
+      if (m !== prevMonth && colMonthLabel === null) {
+        colMonthLabel = SHORT_MONTHS[m];
+        prevMonth = m;
+      }
+
+      const key = getDateKey(d);
+      const isFuture = d.getTime() > todayMid.getTime() && key !== todayKey;
+      const count = isFuture ? 0 : Math.max(0, activityByDate[key] ?? 0);
+      if (count > 0) {
+        totalCount += count;
+        activeDays += 1;
+      }
+      const level: 0 | 1 | 2 | 3 | 4 =
+        count === 0 ? 0 : count <= 4 ? 1 : count <= 10 ? 2 : count <= 20 ? 3 : 4;
+
+      days.push({
+        key,
+        count,
+        level,
+        isToday: key === todayKey,
+        isFuture,
+        label: `${SHORT_MONTHS[m]} ${d.getDate()}, ${year}`,
+      });
+    }
+
+    columns.push({ colIndex: col, monthLabel: colMonthLabel, days });
+  }
+
+  return { columns, totalCount, activeDays };
+}
+
+export type MonthCalendarCell = HeatmapCell & {
+  dayNumber: number;
+};
+
+/**
+ * Builds a single-month calendar grid (1..28/29/30/31) for the monthly streak view.
+ * Includes `leadingBlanks` (Monday-first 0..6) so days align under Mon..Sun headers.
+ */
+export function buildMonthCalendarGrid(
+  activityByDate: Record<string, number>,
+  year: number,
+  monthIndex: number, // 0..11
+  now = new Date()
+): {
+  monthLabel: string;
+  year: number;
+  monthIndex: number;
+  leadingBlanks: number;
+  days: MonthCalendarCell[];
+  totalCount: number;
+  activeDays: number;
+} {
+  const todayKey = getDateKey(now);
+  const todayMid = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+
+  const firstDay = new Date(year, monthIndex, 1, 12, 0, 0, 0);
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const leadingBlanks = (firstDay.getDay() + 6) % 7; // Mon=0 .. Sun=6
+
+  const days: MonthCalendarCell[] = [];
+  let totalCount = 0;
+  let activeDays = 0;
+
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum += 1) {
+    const d = new Date(year, monthIndex, dayNum, 12, 0, 0, 0);
+    const key = getDateKey(d);
+    const isFuture = d.getTime() > todayMid.getTime() && key !== todayKey;
+    const count = isFuture ? 0 : Math.max(0, activityByDate[key] ?? 0);
+    if (count > 0) {
+      totalCount += count;
+      activeDays += 1;
+    }
+    const level: 0 | 1 | 2 | 3 | 4 =
+      count === 0 ? 0 : count <= 4 ? 1 : count <= 10 ? 2 : count <= 20 ? 3 : 4;
+
+    days.push({
+      key,
+      dayNumber: dayNum,
+      count,
+      level,
+      isToday: key === todayKey,
+      isFuture,
+      label: `${SHORT_MONTHS[monthIndex]} ${dayNum}, ${year}`,
+    });
+  }
+
+  return {
+    monthLabel: SHORT_MONTHS[monthIndex],
+    year,
+    monthIndex,
+    leadingBlanks,
+    days,
+    totalCount,
+    activeDays,
   };
 }

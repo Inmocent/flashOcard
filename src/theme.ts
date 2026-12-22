@@ -217,4 +217,23 @@ export const deckColors = [
   '#8A5A9E',
 ];
 
+export const DECK_ICON_PRESETS = [
+  'albums-outline',
+  'shield-checkmark-outline',
+  'terminal-outline',
+  'code-slash-outline',
+  'book-outline',
+  'language-outline',
+  'flask-outline',
+  'medkit-outline',
+  'briefcase-outline',
+  'school-outline',
+  'globe-outline',
+  'rocket-outline',
+  'bulb-outline',
+  'musical-notes-outline',
+  'heart-outline',
+  'star-outline',
+] as const;
+
 export const LANGUAGES = ['Russian', 'Kazakh', 'English', 'Other'] as const;

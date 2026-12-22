@@ -75,6 +75,8 @@ type Props = {
       term: string;
       pronunciation?: string;
       translation: string;
+      matchText?: string;
+      quizDistractors?: string[];
     }>;
   }) => void;
 };
@@ -446,6 +448,8 @@ export function ImportReportScreen({
         term: c.term.trim(),
         pronunciation: c.pronunciation?.trim() || undefined,
         translation: c.translation.trim(),
+        matchText: c.matchText?.trim() || undefined,
+        quizDistractors: c.quizDistractors?.length ? c.quizDistractors : undefined,
       })),
     });
   }

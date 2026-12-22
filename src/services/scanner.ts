@@ -55,10 +55,12 @@ const VISION_EXTRACTION_PROMPT = [
   '- Case B (Only English term written, no translation on the page): Generate BOTH Russian and Kazakh translations separated by " / " (e.g. "устойчивость / төзімділік") in "translation", PLUS Cyrillic phonetic reading in "pronunciation" AND IPA in "pronunciationIpa". Set "note" to "AI-completed: RU + KZ + pronunciation".',
   '- Case C (Truly unreadable, smudged, or cut-off fragment): Never guess unreadable handwriting — place it in "skipped" with reason "unclear" so the user can review it.',
   'STRICT FIELD SEPARATION:',
-  '- "term": ONLY the English word or phrase.',
-  '- "pronunciation": ONLY Cyrillic phonetic transcription for Russian/Kazakh learners (e.g. "ризи́лиэнс"). NEVER put IPA here.',
-  '- "pronunciationIpa": ONLY standard IPA transcription (e.g. "/rɪˈzɪlɪəns/") for Smart Review reference.',
-  '- "translation": ONLY the Russian and/or Kazakh meaning. NEVER mix pronunciation into "translation".',
+  '- "term": ONLY the English word, command, or phrase.',
+  '- "pronunciation": ONLY Cyrillic phonetic transcription for Russian/Kazakh learners (e.g. "ризи́лиэнс"). NEVER put IPA here. Leave empty for technical commands like "ls -l" or "chmod".',
+  '- "pronunciationIpa": ONLY standard IPA transcription (e.g. "/rɪˈzɪlɪəns/") for Smart Review reference. Leave empty for code/CLI commands.',
+  '- "translation": The full meaning, definition, or Russian/Kazakh translation. NEVER mix pronunciation into "translation".',
+  '- "matchText": A compact 2-6 word summary (max 36 chars) of "translation" adapted for fast Matchmaking tiles (e.g. for "Lists files and directories in long format, showing permissions, owner, group, size, and date." -> "Long list with permissions"). If "translation" is already short (<= 32 chars), omit or repeat it.',
+  '- "quizDistractors": An array of 3 plausible, tricky WRONG answers in the EXACT SAME language, style, and approximate length as "translation" from the same topic/domain (so the learner must carefully read the context to tell them apart; never mix Russian and English).',
   'Return ONLY valid JSON matching this exact schema:',
   '{',
   '  "suggestedDeckTitle": "concise deck name from page topic",',
@@ -67,7 +69,7 @@ const VISION_EXTRACTION_PROMPT = [
   '  "warnings": ["short warning if edges cut off or handwriting blurry"],',
   '  "rawText": "plain transcription of visible text",',
   '  "cards": [',
-  '    { "term": "English word", "pronunciation": "Cyrillic phonetic e.g. ризи́лиэнс", "pronunciationIpa": "/rɪˈzɪlɪəns/", "translation": "Russian and/or Kazakh translation", "confidence": "high | medium | low", "note": "optional e.g. AI-completed: RU + KZ + pronunciation" }',
+  '    { "term": "English word or command", "pronunciation": "Cyrillic phonetic e.g. ризи́лиэнс", "pronunciationIpa": "/rɪˈzɪlɪəns/", "translation": "Full definition or Russian/Kazakh translation", "matchText": "Short 2-6 word match tile label", "quizDistractors": ["Plausible wrong answer 1", "Plausible wrong answer 2", "Plausible wrong answer 3"], "confidence": "high | medium | low", "note": "optional e.g. AI-completed: RU + KZ + pronunciation" }',
   '  ],',
   '  "skipped": [',
   '    { "rawText": "exact fragment not added", "reason": "missing_translation | unclear | non_vocab", "detail": "why skipped", "partialTerm": "optional guess", "partialTranslation": "optional guess" }',
@@ -169,12 +171,29 @@ function normalizeAiPayloadToReport(
     }
 
     seenInBatch.add(key);
+    const matchText =
+      typeof item.matchText === 'string' && item.matchText.trim()
+        ? item.matchText.trim()
+        : undefined;
+    const quizDistractors = Array.isArray(item.quizDistractors)
+      ? item.quizDistractors
+          .filter(
+            (d): d is string =>
+              typeof d === 'string' &&
+              d.trim().length > 0 &&
+              d.trim().toLowerCase() !== translation.toLowerCase()
+          )
+          .map((d) => d.trim())
+          .slice(0, 3)
+      : undefined;
     candidates.push({
       id: makeId(),
       term,
       pronunciation,
       pronunciationIpa,
       translation,
+      matchText,
+      quizDistractors: quizDistractors?.length ? quizDistractors : undefined,
       selected: true,
       confidence: coerceConfidence(item.confidence),
       note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,

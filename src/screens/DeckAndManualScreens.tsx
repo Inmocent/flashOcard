@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRef, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,7 +13,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { radii, spacing, typography } from '../theme';
+import {
+  DeckStylePatch,
+  DeckStylePickerModal,
+} from '../components/DeckStylePickerModal';
+import { COVER_PRESETS, radii, spacing, typography } from '../theme';
 import { Card, Deck, ThemePreference } from '../types';
 import { isCardDue } from '../utils/gamification';
 import { hapticSelection } from '../utils/haptics';
@@ -33,6 +38,7 @@ export function DeckScreen({
   onQuiz,
   onUpdateCard,
   onDeleteCard,
+  onUpdateDeckStyle,
 }: {
   deck: Deck;
   cards: Card[];
@@ -49,6 +55,7 @@ export function DeckScreen({
     patch: { term: string; pronunciation?: string; translation: string }
   ) => void;
   onDeleteCard: (cardId: string) => void;
+  onUpdateDeckStyle?: (deckId: string, patch: DeckStylePatch) => void;
 }) {
   const theme = useAppTheme(themePreference);
   const insets = useSafeAreaInsets();
@@ -57,6 +64,11 @@ export function DeckScreen({
   const [editPronunciation, setEditPronunciation] = useState('');
   const [editTranslation, setEditTranslation] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [stylePickerOpen, setStylePickerOpen] = useState(false);
+
+  const coverPreset = COVER_PRESETS.find((p) => p.id === deck.coverPresetId);
+  const hasCustomBanner = Boolean(deck.coverImageUrl || coverPreset);
+  const deckIconName = (deck.iconName || 'albums-outline') as keyof typeof Ionicons.glyphMap;
 
   const avgMastery = cards.length
     ? Math.round(cards.reduce((sum, c) => sum + (c.mastery ?? 0), 0) / cards.length)
@@ -109,24 +121,97 @@ export function DeckScreen({
               {strings.allDecksBack}
             </Text>
           </Pressable>
+          {onUpdateDeckStyle && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.customizeDeckTitle}
+              style={[
+                styles.customizeBtn,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+              onPress={() => setStylePickerOpen(true)}
+            >
+              <Ionicons
+                name="color-palette-outline"
+                size={18}
+                color={theme.accentText}
+              />
+            </Pressable>
+          )}
         </View>
 
-        <View style={styles.detailTitle}>
-          <View style={[styles.deckBadge, { backgroundColor: deck.color }]}>
-            <Ionicons name="albums" size={24} color={theme.onAccent} />
-          </View>
+        <View
+          style={[
+            styles.detailTitle,
+            hasCustomBanner && [
+              styles.detailBanner,
+              {
+                backgroundColor: coverPreset?.bg ?? theme.surface,
+                borderColor: theme.border,
+              },
+            ],
+          ]}
+        >
+          {deck.coverImageUrl ? (
+            <>
+              <Image
+                source={{ uri: deck.coverImageUrl }}
+                style={StyleSheet.absoluteFillObject}
+                resizeMode="cover"
+              />
+              <View style={styles.bannerScrim} />
+            </>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={strings.customizeDeckTitle}
+            onPress={() => onUpdateDeckStyle && setStylePickerOpen(true)}
+            style={[
+              styles.deckBadge,
+              { backgroundColor: deck.color, overflow: 'hidden' },
+            ]}
+          >
+            {deck.iconImageUrl ? (
+              <Image
+                source={{ uri: deck.iconImageUrl }}
+                style={styles.deckBadgeImg}
+                resizeMode="cover"
+              />
+            ) : (
+              <Ionicons name={deckIconName} size={24} color="#FFFFFF" />
+            )}
+          </Pressable>
           <View style={styles.grow}>
-            <Text style={[styles.heading, { color: theme.text }]}>
+            <Text
+              style={[
+                styles.heading,
+                { color: hasCustomBanner ? '#F2F1EC' : theme.text },
+              ]}
+            >
               {deck.title}
             </Text>
-            <Text style={[styles.sub, { color: theme.textMuted }]}>
+            <Text
+              style={[
+                styles.sub,
+                { color: hasCustomBanner ? '#D1D0C5' : theme.textMuted },
+              ]}
+            >
               {deck.language} · {strings.cardsCount(cards.length)} ·{' '}
               {strings.masteredPct(avgMastery)}
             </Text>
             {deck.bestMatchScore !== undefined && (
               <View style={styles.bestRow}>
-                <Ionicons name="trophy-outline" size={14} color={theme.accentText} />
-                <Text style={[styles.bestLine, { color: theme.accentText }]}>
+                <Ionicons
+                  name="trophy-outline"
+                  size={14}
+                  color={hasCustomBanner ? theme.accent : theme.accentText}
+                />
+                <Text
+                  style={[
+                    styles.bestLine,
+                    { color: hasCustomBanner ? theme.accent : theme.accentText },
+                  ]}
+                >
                   {deck.bestMatchScore} pts ({deck.bestMatchTimeSec ?? 0}s)
                 </Text>
               </View>
@@ -446,6 +531,17 @@ export function DeckScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {onUpdateDeckStyle && (
+        <DeckStylePickerModal
+          visible={stylePickerOpen}
+          deck={deck}
+          themePreference={themePreference}
+          strings={strings}
+          onClose={() => setStylePickerOpen(false)}
+          onApply={(patch) => onUpdateDeckStyle(deck.id, patch)}
+        />
+      )}
     </View>
   );
 }
@@ -637,10 +733,28 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   back: { ...typography.label },
+  customizeBtn: {
+    minHeight: 44,
+    minWidth: 44,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   detailTitle: {
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: spacing.md,
+  },
+  detailBanner: {
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.sm,
+    overflow: 'hidden',
+  },
+  bannerScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(18, 19, 22, 0.54)',
   },
   deckBadge: {
     width: 48,
@@ -649,6 +763,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: spacing.sm,
+  },
+  deckBadgeImg: {
+    width: 48,
+    height: 48,
   },
   heading: { ...typography.title },
   sub: { ...typography.caption, marginTop: 4 },

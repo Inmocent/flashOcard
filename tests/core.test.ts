@@ -15,13 +15,17 @@ import {
   awardXp,
   boostCardFromGame,
   buildHeatmapMatrix,
+  buildMonthCalendarGrid,
+  buildSmartQuizOptions,
   buildWeightedWeakQuiz,
+  buildYearCalendarHeatmap,
   buyStreakFreeze,
   calculateLevel,
   calculateMatchFinishBonus,
   calculateMatchPairPoints,
   cardFailureWeight,
   claimQuestReward,
+  compactMatchText,
   createDailyQuests,
   decodeGroupScoreCode,
   encodeGroupScoreCode,
@@ -508,16 +512,20 @@ test('SM-2 scheduleCard grades, heatmap matrix, and session history work', () =>
 
   const cols = buildHeatmapMatrix(stats.activityByDate, 12, now, stats.joinedAt);
   assert.equal(cols.length, 12);
-  // New user starting on Day 1 anchors at column 0 (left) and grows left -> right.
-  const todayCell = cols[0].days.find((d) => d.isToday);
+  // Standard GitHub / Monkeytype rolling style: current week is the rightmost column, past weeks to the left.
+  const todayCell = cols[cols.length - 1].days.find((d) => d.isToday);
   assert.ok(todayCell);
   assert.equal(todayCell.count, 10);
   assert.equal(todayCell.level, 2);
+  assert.equal(todayCell.isFuture, false);
+  // Days after today in the current week are marked as future.
+  const futureCells = cols[cols.length - 1].days.filter((d) => d.isFuture);
+  assert.equal(futureCells.length, 6); // 2026-12-07 is Monday, so Tue..Sun are future
 
   // Mid-session activity increments today's cell immediately.
   stats = incrementDailyActivity(stats, 3, now);
   const colsUpdated = buildHeatmapMatrix(stats.activityByDate, 12, now, stats.joinedAt);
-  assert.equal(colsUpdated[0].days.find((d) => d.isToday)?.count, 13);
+  assert.equal(colsUpdated[colsUpdated.length - 1].days.find((d) => d.isToday)?.count, 13);
 
   // Veteran user with >11 weeks of history shifts to rolling 12-week window (today at col 11).
   const veteranCols = buildHeatmapMatrix(
@@ -557,4 +565,130 @@ test('shouldFallbackGeminiModel falls back on tier/quota errors but rejects inva
 
   assert.equal(shouldFallbackGeminiModel(401, 'Unauthorized'), false);
   assert.equal(shouldFallbackGeminiModel(400, 'API key not valid. Please pass a valid API key.'), false);
+});
+
+test('compactMatchText condenses long definitions and respects explicit matchText', () => {
+  assert.equal(
+    compactMatchText({
+      translation: 'Lists files and directories in long format, showing permissions, owner, group, size, and date.',
+      matchText: 'Long list with permissions',
+    }),
+    'Long list with permissions'
+  );
+
+  const condensed = compactMatchText(
+    {
+      translation: 'Lists files and directories in long format, showing permissions, owner, group, size, and date.',
+    },
+    46
+  );
+  assert.ok(condensed.length <= 46, `Expected <= 46 chars, got ${condensed.length}`);
+  assert.equal(condensed, 'Lists files and directories in long format');
+});
+
+test('buildSmartQuizOptions avoids cross-language distractors and uses AI distractors first', () => {
+  const cyberCards: Card[] = [
+    {
+      id: 'c1',
+      deckId: 'cyber',
+      term: 'ls -l',
+      translation: 'Lists files and directories in long format with permissions.',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+    {
+      id: 'c2',
+      deckId: 'cyber',
+      term: 'chmod',
+      translation: 'Changes file and directory access permissions in numeric mode.',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+    {
+      id: 'c3',
+      deckId: 'cyber',
+      term: 'pwd',
+      translation: 'Prints the full path of your current working directory.',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+    {
+      id: 'c4',
+      deckId: 'cyber',
+      term: 'sudo -i',
+      translation: 'Switches the current terminal session to the root account.',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+  ];
+  const russianCards: Card[] = [
+    {
+      id: 'r1',
+      deckId: 'ru',
+      term: 'file',
+      translation: 'Файл',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+    {
+      id: 'r2',
+      deckId: 'ru',
+      term: 'table',
+      translation: 'Стол',
+      dueAt: 0,
+      interval: 0,
+      streak: 0,
+      mastery: 0,
+    },
+  ];
+
+  const opts = buildSmartQuizOptions(cyberCards[0], [...cyberCards, ...russianCards], () => 0.42);
+  assert.equal(opts.length, 4);
+  assert.ok(opts.includes(cyberCards[0].translation));
+  assert.equal(opts.includes('Файл'), false);
+  assert.equal(opts.includes('Стол'), false);
+
+  const aiCard: Card = {
+    ...cyberCards[0],
+    quizDistractors: ['Wrong A', 'Wrong B', 'Wrong C'],
+  };
+  const aiOpts = buildSmartQuizOptions(aiCard, [...cyberCards, ...russianCards], () => 0.5);
+  assert.equal(aiOpts.length, 4);
+  assert.ok(aiOpts.includes('Wrong A'));
+  assert.ok(aiOpts.includes('Wrong B'));
+  assert.ok(aiOpts.includes('Wrong C'));
+});
+
+test('buildYearCalendarHeatmap and buildMonthCalendarGrid use calendar-date logic', () => {
+  const now = new Date('2026-12-22T12:00:00');
+  const activity = {
+    '2026-01-01': 5,
+    '2026-12-22': 14,
+  };
+  const yr = buildYearCalendarHeatmap(activity, 2026, now);
+  // Jan 1 is always row 0, col 0 (no second-line weekday offset)
+  assert.equal(yr.columns[0].days[0].key, '2026-01-01');
+  assert.equal(yr.columns[0].days[0].count, 5);
+  assert.equal(yr.columns[0].monthLabel, 'jan');
+  const totalYearDays = yr.columns.reduce((sum, col) => sum + col.days.length, 0);
+  assert.equal(totalYearDays, 365);
+  assert.equal(yr.totalCount, 19);
+  assert.equal(yr.activeDays, 2);
+
+  const dec = buildMonthCalendarGrid(activity, 2026, 11, now);
+  assert.equal(dec.days.length, 31);
+  assert.equal(dec.days[21].dayNumber, 22);
+  assert.equal(dec.days[21].isToday, true);
+  assert.equal(dec.days[21].count, 14);
+  assert.equal(dec.totalCount, 14);
 });

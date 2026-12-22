@@ -14,6 +14,7 @@ import { Card, Deck, ThemePreference } from '../types';
 import {
   calculateMatchFinishBonus,
   calculateMatchPairPoints,
+  compactMatchText,
   getComboMultiplier,
 } from '../utils/gamification';
 import {
@@ -66,8 +67,8 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
-function buildWave(cards: Card[]) {
-  const picked = shuffleArray(cards).slice(0, Math.min(6, cards.length));
+function buildWave(cards: Card[], maxPairs: number) {
+  const picked = shuffleArray(cards).slice(0, Math.min(maxPairs, cards.length));
   return {
     roundCards: picked,
     leftIds: shuffleArray(picked.map((c) => c.id)),
@@ -94,10 +95,19 @@ export function MatchScreen({
   const [roundSeed, setRoundSeed] = useState(0);
   const [wave, setWave] = useState(1);
 
+  const hasLongDefs = useMemo(
+    () =>
+      allDeckCards.some(
+        (c) => compactMatchText(c, 52).length > 26 || c.translation.length > 36
+      ),
+    [allDeckCards]
+  );
+  const maxPairsPerWave = hasLongDefs ? 4 : 5;
+
   const { roundCards, leftIds, rightIds } = useMemo(
-    () => buildWave(allDeckCards),
+    () => buildWave(allDeckCards, maxPairsPerWave),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allDeckCards.length, deck.id, roundSeed, wave]
+    [allDeckCards.length, deck.id, roundSeed, wave, maxPairsPerWave]
   );
 
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
@@ -515,7 +525,7 @@ export function MatchScreen({
         },
       ]}
     >
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <View style={styles.boardViewport}>
         <View style={styles.topRow}>
           <Pressable
             accessibilityRole="button"
@@ -701,7 +711,7 @@ export function MatchScreen({
         </View>
 
         <Animated.View style={[styles.columns, columnsStyle]}>
-          <View style={styles.column}>
+          <View style={hasLongDefs ? styles.columnLeftCompact : styles.column}>
             {leftIds.map((cardId) => {
               const card = roundCards.find((c) => c.id === cardId);
               if (!card) return null;
@@ -731,11 +741,14 @@ export function MatchScreen({
                         : isSelected
                         ? theme.accent
                         : theme.border,
-                      opacity: isMatched ? 0.6 : 1,
+                      opacity: isMatched ? 0.55 : 1,
                     },
                   ]}
                 >
                   <Text
+                    numberOfLines={3}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
                     style={[
                       styles.tileText,
                       { color: isMatched ? theme.success : theme.text },
@@ -756,13 +769,14 @@ export function MatchScreen({
             })}
           </View>
 
-          <View style={styles.column}>
+          <View style={hasLongDefs ? styles.columnRightWide : styles.column}>
             {rightIds.map((cardId) => {
               const card = roundCards.find((c) => c.id === cardId);
               if (!card) return null;
               const isMatched = matchedIds.includes(cardId);
               const isSelected = selectedRight === cardId;
               const isWrong = wrongPair?.rightId === cardId;
+              const displayDef = compactMatchText(card, 56);
               return (
                 <Pressable
                   key={`R-${wave}-${cardId}`}
@@ -786,17 +800,20 @@ export function MatchScreen({
                         : isSelected
                         ? theme.accent
                         : theme.border,
-                      opacity: isMatched ? 0.6 : 1,
+                      opacity: isMatched ? 0.55 : 1,
                     },
                   ]}
                 >
                   <Text
+                    numberOfLines={3}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
                     style={[
-                      styles.tileText,
+                      hasLongDefs ? styles.tileDefText : styles.tileText,
                       { color: isMatched ? theme.success : theme.text },
                     ]}
                   >
-                    {card.translation}
+                    {displayDef}
                   </Text>
                   {isMatched && (
                     <Ionicons
@@ -819,22 +836,27 @@ export function MatchScreen({
               { backgroundColor: theme.warningSoft, borderColor: theme.warning },
             ]}
           >
-            <Ionicons name="bulb-outline" size={20} color={theme.warning} />
-            <Text style={[styles.hintText, { color: theme.text }]}>
+            <Ionicons name="bulb-outline" size={18} color={theme.warning} />
+            <Text
+              numberOfLines={2}
+              style={[styles.hintText, { color: theme.text }]}
+            >
               {wrongPair.hint}
             </Text>
           </View>
         )}
-      </ScrollView>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: {
-    padding: spacing.sm,
-    paddingBottom: spacing.xl,
+  boardViewport: {
+    flex: 1,
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.sm,
     maxWidth: 720,
     width: '100%',
     alignSelf: 'center',
@@ -929,28 +951,33 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm,
   },
   calloutText: { ...typography.caption },
-  columns: { flexDirection: 'row', gap: spacing.xs },
-  column: { flex: 1 },
+  columns: { flex: 1, flexDirection: 'row', gap: spacing.xs },
+  column: { flex: 1, gap: spacing.xs },
+  columnLeftCompact: { flex: 0.42, gap: spacing.xs },
+  columnRightWide: { flex: 0.58, gap: spacing.xs },
   tile: {
+    flex: 1,
     borderRadius: radii.lg,
     borderWidth: 1.5,
-    padding: spacing.sm,
-    minHeight: 64,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    minHeight: 56,
     justifyContent: 'center',
-    marginBottom: spacing.xs,
   },
-  tileText: { ...typography.label, paddingRight: spacing.md },
-  tileCheck: { position: 'absolute', right: 12, top: 12 },
+  tileText: { ...typography.label, paddingRight: spacing.sm },
+  tileDefText: { ...typography.caption, lineHeight: 18, paddingRight: spacing.sm },
+  tileCheck: { position: 'absolute', right: 8, top: 8 },
   hintBanner: {
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
     borderWidth: 1,
-    padding: spacing.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
     marginTop: spacing.xs,
   },
-  hintText: { ...typography.label, flex: 1 },
+  hintText: { ...typography.caption, flex: 1 },
   summaryScroll: {
     padding: spacing.md,
     justifyContent: 'center',

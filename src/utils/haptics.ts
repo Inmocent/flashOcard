@@ -1,22 +1,16 @@
-import * as Haptics from 'expo-haptics';
-import { Platform } from 'react-native';
-
+// Tactile haptics disabled per user preference (no vibration on taps/clicks).
 export function hapticLight(): void {
-  if (Platform.OS === 'web') return;
-  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  // no-op
 }
 
 export function hapticSelection(): void {
-  if (Platform.OS === 'web') return;
-  Haptics.selectionAsync().catch(() => {});
+  // no-op
 }
 
 export function hapticSuccess(): void {
-  if (Platform.OS === 'web') return;
-  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  // no-op
 }
 
 export function hapticWarning(): void {
-  if (Platform.OS === 'web') return;
-  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+  // no-op
 }

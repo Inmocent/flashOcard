@@ -21,7 +21,10 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { radii, spacing, typography } from '../theme';
 import { Card, ThemePreference } from '../types';
-import { nextIntervalDays, RecallGrade } from '../utils/gamification';
+import {
+  buildSmartQuizOptions,
+  RecallGrade,
+} from '../utils/gamification';
 import {
   hapticLight,
   hapticSelection,
@@ -56,10 +59,15 @@ export function FlashcardsScreen({
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [reversed, setReversed] = useState(false);
-  const [rememberedCount, setRememberedCount] = useState(0);
+  const [gradesById, setGradesById] = useState<Record<string, 'know' | 'dont_know'>>({});
   const [done, setDone] = useState(false);
   const [startedAt] = useState(() => Date.now());
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const rememberedCount = useMemo(
+    () => Object.values(gradesById).filter((g) => g === 'know').length,
+    [gradesById]
+  );
 
   const flipProgress = useSharedValue(0);
   const dragX = useSharedValue(0);
@@ -92,32 +100,65 @@ export function FlashcardsScreen({
         });
   }
 
+  function finishSession(finalGrades: Record<string, 'know' | 'dont_know'>) {
+    const known = Object.values(finalGrades).filter((g) => g === 'know').length;
+    const xpEarned = known * 10 + 10;
+    const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    setElapsedSec(dur);
+    setDone(true);
+    onFinish(known, xpEarned, dur);
+  }
+
+  function goToIndex(nextIndex: number) {
+    setIndex(nextIndex);
+    setRevealed(false);
+    flipProgress.value = 0;
+    dragX.value = 0;
+  }
+
+  function stepNext() {
+    if (done) return;
+    if (index >= cards.length - 1) {
+      finishSession(gradesById);
+      return;
+    }
+    goToIndex(index + 1);
+  }
+
+  function stepPrevious() {
+    if (done || index <= 0) {
+      dragX.value = reducedMotion ? 0 : withSpring(0);
+      return;
+    }
+    goToIndex(index - 1);
+  }
+
   function commitGrade(grade: RecallGrade) {
     if (!card || done) return;
     if (grade === 'again') hapticWarning();
     else hapticSuccess();
 
     onGrade(card.id, grade);
-    const nextRemembered = rememberedCount + (grade === 'again' ? 0 : 1);
-    setRememberedCount(nextRemembered);
+    const nextGrades: Record<string, 'know' | 'dont_know'> = {
+      ...gradesById,
+      [card.id]: grade === 'again' ? 'dont_know' : 'know',
+    };
+    setGradesById(nextGrades);
 
     if (index === cards.length - 1) {
-      const xpEarned = nextRemembered * 10 + 10;
-      const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      setElapsedSec(dur);
-      setDone(true);
-      onFinish(nextRemembered, xpEarned, dur);
+      finishSession(nextGrades);
       return;
     }
 
-    setIndex((i) => i + 1);
-    setRevealed(false);
-    flipProgress.value = 0;
-    dragX.value = 0;
+    goToIndex(index + 1);
   }
 
-  const commitRef = useRef(commitGrade);
-  commitRef.current = commitGrade;
+  const nextRef = useRef(stepNext);
+  nextRef.current = stepNext;
+  const prevRef = useRef(stepPrevious);
+  prevRef.current = stepPrevious;
+  const indexRef = useRef(index);
+  indexRef.current = index;
 
   const panResponder = useMemo(
     () =>
@@ -128,16 +169,22 @@ export function FlashcardsScreen({
           dragX.value = gs.dx;
         },
         onPanResponderRelease: (_evt, gs) => {
+          // Swipe RIGHT -> Next card
           if (gs.dx > SWIPE_THRESHOLD) {
             dragX.value = reducedMotion
               ? 0
-              : withTiming(340, { duration: 160 });
-            setTimeout(() => commitRef.current('good'), 120);
+              : withTiming(340, { duration: 150 });
+            setTimeout(() => nextRef.current(), 120);
           } else if (gs.dx < -SWIPE_THRESHOLD) {
-            dragX.value = reducedMotion
-              ? 0
-              : withTiming(-340, { duration: 160 });
-            setTimeout(() => commitRef.current('again'), 120);
+            // Swipe LEFT -> Previous card
+            if (indexRef.current <= 0) {
+              dragX.value = reducedMotion ? 0 : withSpring(0);
+            } else {
+              dragX.value = reducedMotion
+                ? 0
+                : withTiming(-340, { duration: 150 });
+              setTimeout(() => prevRef.current(), 120);
+            }
           } else {
             dragX.value = reducedMotion ? 0 : withSpring(0);
           }
@@ -493,38 +540,15 @@ export function FlashcardsScreen({
               {
                 backgroundColor: theme.dangerSoft,
                 borderColor: theme.danger,
+                borderWidth: gradesById[card.id] === 'dont_know' ? 2.5 : 1.5,
               },
             ]}
             onPress={() => commitGrade('again')}
           >
-            <View style={styles.gradeCenter}>
-              <Text style={[styles.gradeTitle, { color: theme.danger }]}>
-                {strings.again}
-              </Text>
-              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
-                10m
-              </Text>
-            </View>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            style={[
-              styles.gradeBtn,
-              {
-                backgroundColor: theme.warningSoft,
-                borderColor: theme.warning,
-              },
-            ]}
-            onPress={() => commitGrade('hard')}
-          >
-            <View style={styles.gradeCenter}>
-              <Text style={[styles.gradeTitle, { color: theme.warning }]}>
-                {strings.hard}
-              </Text>
-              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
-                {nextIntervalDays(card, 'hard')}d
-              </Text>
-            </View>
+            <Ionicons name="close-circle-outline" size={20} color={theme.danger} />
+            <Text style={[styles.gradeTitle, { color: theme.danger }]}>
+              {strings.dontKnow}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -533,18 +557,19 @@ export function FlashcardsScreen({
               {
                 backgroundColor: theme.successSoft,
                 borderColor: theme.success,
+                borderWidth: gradesById[card.id] === 'know' ? 2.5 : 1.5,
               },
             ]}
             onPress={() => commitGrade('good')}
           >
-            <View style={styles.gradeCenter}>
-              <Text style={[styles.gradeTitle, { color: theme.success }]}>
-                {strings.good}
-              </Text>
-              <Text style={[styles.gradeSub, { color: theme.textMuted }]}>
-                {nextIntervalDays(card, 'good')}d
-              </Text>
-            </View>
+            <Ionicons
+              name="checkmark-circle-outline"
+              size={20}
+              color={theme.success}
+            />
+            <Text style={[styles.gradeTitle, { color: theme.success }]}>
+              {strings.know}
+            </Text>
           </Pressable>
         </View>
       </View>
@@ -557,19 +582,10 @@ function buildOptions(
   poolCards: Card[],
   index: number
 ): string[] {
-  const answer = sessionCards[index]?.translation ?? '';
-  const sourcePool = poolCards.length >= 4 ? poolCards : sessionCards;
-  const seen = new Set<string>([answer]);
-  const distractors: string[] = [];
-
-  for (const item of [...sourcePool].sort(() => Math.random() - 0.5)) {
-    if (!seen.has(item.translation)) {
-      seen.add(item.translation);
-      distractors.push(item.translation);
-      if (distractors.length === 3) break;
-    }
-  }
-  return [answer, ...distractors].sort(() => Math.random() - 0.5);
+  const current = sessionCards[index];
+  if (!current) return [];
+  const combinedPool = poolCards.length ? poolCards : sessionCards;
+  return buildSmartQuizOptions(current, combinedPool);
 }
 
 export function QuizScreen({

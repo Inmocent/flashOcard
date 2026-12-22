@@ -199,6 +199,16 @@ function normalizeCards(rawCards: Array<Partial<Card>>): Card[] {
           ? c.pronunciation.trim()
           : undefined,
       translation: c.translation,
+      matchText:
+        typeof c.matchText === 'string' && c.matchText.trim()
+          ? c.matchText.trim()
+          : undefined,
+      quizDistractors: Array.isArray(c.quizDistractors)
+        ? c.quizDistractors
+            .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+            .map((d) => d.trim())
+            .slice(0, 3)
+        : undefined,
       dueAt: typeof c.dueAt === 'number' ? c.dueAt : 0,
       interval: typeof c.interval === 'number' ? c.interval : 0,
       ease: typeof c.ease === 'number' ? c.ease : 2.5,

@@ -29,6 +29,10 @@ export type Deck = {
   createdAt: string;
   bestMatchScore?: number;
   bestMatchTimeSec?: number;
+  iconName?: string;
+  iconImageUrl?: string | null;
+  coverPresetId?: string | null;
+  coverImageUrl?: string | null;
 };
 
 export type Card = {
@@ -37,6 +41,8 @@ export type Card = {
   term: string;
   pronunciation?: string;
   translation: string;
+  matchText?: string;
+  quizDistractors?: string[];
   dueAt: number;
   interval: number;
   ease?: number;
@@ -53,6 +59,8 @@ export type ScanCandidate = {
   pronunciation?: string;
   pronunciationIpa?: string;
   translation: string;
+  matchText?: string;
+  quizDistractors?: string[];
   selected: boolean;
   confidence: Confidence;
   note?: string;

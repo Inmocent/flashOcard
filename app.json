@@ -2,7 +2,13 @@
   "expo": {
     "name": "FLashCard",
     "slug": "flashcard",
-    "version": "1.0.0",
+    "version": "1.0.1",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/e49ff169-c463-4340-85df-74432b70e5a0"
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -13,7 +19,7 @@
     },
     "android": {
       "package": "com.inmocent.flashcard",
-      "versionCode": 1,
+      "versionCode": 2,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

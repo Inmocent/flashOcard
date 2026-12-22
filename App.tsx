@@ -48,6 +48,7 @@ import {
   saveAppState,
 } from './src/storage';
 import {
+  COVER_PRESETS,
   deckColors,
   LANGUAGES,
   radii,
@@ -305,6 +306,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
         term: string;
         pronunciation?: string;
         translation: string;
+        matchText?: string;
+        quizDistractors?: string[];
       }>;
     }) => {
       let targetId = params.existingDeckId;
@@ -327,6 +330,8 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
         term: item.term,
         pronunciation: item.pronunciation,
         translation: item.translation,
+        matchText: item.matchText,
+        quizDistractors: item.quizDistractors,
         dueAt: 0,
         interval: 0,
         ease: 2.5,
@@ -612,6 +617,24 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
     setCards((prev) => prev.filter((c) => c.id !== cardId));
   }, []);
 
+  const handleUpdateDeckStyle = useCallback(
+    (
+      deckId: string,
+      patch: {
+        color?: string;
+        iconName?: string;
+        iconImageUrl?: string | null;
+        coverPresetId?: string | null;
+        coverImageUrl?: string | null;
+      }
+    ) => {
+      setDecks((prev) =>
+        prev.map((d) => (d.id === deckId ? { ...d, ...patch } : d))
+      );
+    },
+    []
+  );
+
   const handleClaimQuest = useCallback(
     (questId: string) => {
       setStats((prev) => applyBadgeCheck(claimQuestReward(prev, questId), cards));
@@ -704,6 +727,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
           onQuiz={() => startQuiz(selectedDeck.id)}
           onUpdateCard={handleUpdateCard}
           onDeleteCard={handleDeleteCard}
+          onUpdateDeckStyle={handleUpdateDeckStyle}
         />
       </>
     );
@@ -1122,6 +1146,12 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
                           deckCards.length
                       )
                     : 0;
+                  const coverPreset = COVER_PRESETS.find(
+                    (p) => p.id === deck.coverPresetId
+                  );
+                  const hasCustomBg = Boolean(deck.coverImageUrl || coverPreset);
+                  const deckIconName = (deck.iconName ||
+                    'albums-outline') as keyof typeof Ionicons.glyphMap;
 
                   return (
                     <Pressable
@@ -1130,23 +1160,58 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
                       onPress={() => openDeck(deck.id)}
                       style={[
                         styles.deckCard,
-                        { backgroundColor: theme.surface, borderColor: theme.border },
+                        {
+                          backgroundColor: coverPreset?.bg ?? theme.surface,
+                          borderColor: theme.border,
+                          overflow: 'hidden',
+                        },
                       ]}
                     >
+                      {deck.coverImageUrl ? (
+                        <>
+                          <Image
+                            source={{ uri: deck.coverImageUrl }}
+                            style={StyleSheet.absoluteFillObject}
+                            resizeMode="cover"
+                          />
+                          <View style={styles.deckCardScrim} />
+                        </>
+                      ) : null}
                       <View
-                        style={[styles.deckBadge, { backgroundColor: deck.color }]}
+                        style={[
+                          styles.deckBadge,
+                          { backgroundColor: deck.color, overflow: 'hidden' },
+                        ]}
                       >
-                        <Ionicons
-                          name="albums-outline"
-                          size={20}
-                          color="#FFFFFF"
-                        />
+                        {deck.iconImageUrl ? (
+                          <Image
+                            source={{ uri: deck.iconImageUrl }}
+                            style={styles.deckBadgeImg}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Ionicons
+                            name={deckIconName}
+                            size={20}
+                            color="#FFFFFF"
+                          />
+                        )}
                       </View>
                       <View style={styles.grow}>
-                        <Text style={[styles.deckName, { color: theme.text }]}>
+                        <Text
+                          style={[
+                            styles.deckName,
+                            { color: hasCustomBg ? '#F2F1EC' : theme.text },
+                          ]}
+                        >
                           {deck.title}
                         </Text>
-                        <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                        <Text
+                          style={[
+                            styles.deckMeta,
+                            { color: hasCustomBg ? '#D1D0C5' : theme.textMuted },
+                          ]}
+                        >
                           {deck.language} · {strings.cardsCount(deckCards.length)} ·{' '}
                           {strings.masteredPct(mastery)}
                         </Text>
@@ -1169,7 +1234,7 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
                       <Ionicons
                         name="chevron-forward"
                         size={20}
-                        color={theme.textMuted}
+                        color={hasCustomBg ? '#D1D0C5' : theme.textMuted}
                       />
                     </Pressable>
                   );
@@ -1252,20 +1317,48 @@ function AppShell({ fontsLoaded }: { fontsLoaded: boolean }) {
 
             {decks.map((deck) => {
               const count = cards.filter((c) => c.deckId === deck.id).length;
+              const coverPreset = COVER_PRESETS.find(
+                (p) => p.id === deck.coverPresetId
+              );
+              const hasCustomBg = Boolean(deck.coverImageUrl || coverPreset);
               return (
                 <View
                   key={deck.id}
                   style={[
                     styles.practiceDeck,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
+                    {
+                      backgroundColor: coverPreset?.bg ?? theme.surface,
+                      borderColor: theme.border,
+                      overflow: 'hidden',
+                    },
                   ]}
                 >
+                  {deck.coverImageUrl ? (
+                    <>
+                      <Image
+                        source={{ uri: deck.coverImageUrl }}
+                        style={StyleSheet.absoluteFillObject}
+                        resizeMode="cover"
+                      />
+                      <View style={styles.deckCardScrim} />
+                    </>
+                  ) : null}
                   <View style={styles.practiceHead}>
                     <View style={styles.grow}>
-                      <Text style={[styles.deckName, { color: theme.text }]}>
+                      <Text
+                        style={[
+                          styles.deckName,
+                          { color: hasCustomBg ? '#F2F1EC' : theme.text },
+                        ]}
+                      >
                         {deck.title}
                       </Text>
-                      <Text style={[styles.deckMeta, { color: theme.textMuted }]}>
+                      <Text
+                        style={[
+                          styles.deckMeta,
+                          { color: hasCustomBg ? '#D1D0C5' : theme.textMuted },
+                        ]}
+                      >
                         {deck.language} · {strings.cardsCount(count)}
                         {deck.bestMatchScore !== undefined
                           ? ` · ${deck.bestMatchScore} pts`
@@ -1747,6 +1840,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: spacing.sm,
+  },
+  deckBadgeImg: {
+    width: 48,
+    height: 48,
+  },
+  deckCardScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(18, 19, 22, 0.56)',
   },
   deckName: { ...typography.bodyStrong },
   deckMeta: { ...typography.caption, marginTop: 2 },
