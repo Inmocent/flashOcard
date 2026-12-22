@@ -40,11 +40,11 @@ const CORS_HEADERS = {
 };
 
 const PAID_GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
   'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
 ];
-const FREE_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const FREE_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash'];
 
 const CONSERVATIVE_INPUT_USD_PER_M = 2.0;
 const CONSERVATIVE_OUTPUT_USD_PER_M = 12.0;
@@ -429,7 +429,7 @@ async function extractDocxTextFromBase64(base64) {
 }
 
 async function callGeminiParts({ apiKey, models, parts }) {
-  let lastError = '';
+  const errors = [];
   for (const model of models) {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -459,17 +459,17 @@ async function callGeminiParts({ apiKey, models, parts }) {
           usageMetadata: data?.usageMetadata || null,
         };
       }
-      lastError = `${model}: empty response`;
+      errors.push(`${model}: empty response`);
     } else {
       try {
         const errJson = await res.json();
-        lastError = `${model} (${res.status}): ${errJson?.error?.message || res.statusText}`;
+        errors.push(`${model} (${res.status}): ${errJson?.error?.message || res.statusText}`);
       } catch {
-        lastError = `${model} (${res.status})`;
+        errors.push(`${model} (${res.status})`);
       }
     }
   }
-  return { ok: false, error: lastError };
+  return { ok: false, error: errors.join('; ') };
 }
 
 async function callWithBudgetGuard({ env, monthKey, budgetExceeded, parts, openRouterContent }) {

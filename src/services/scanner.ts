@@ -34,9 +34,9 @@ const OCR_LANGUAGE_CHAIN = ['eng+rus+kaz', 'eng+rus', 'eng'] as const;
 const OCR_PAGE_SEGMENTATION_MODE: PSM = PSM.SINGLE_BLOCK;
 
 export const GEMINI_VISION_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
   'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
 ] as const;
 const OPENROUTER_FREE_VISION_MODELS = [
   'openrouter/free',
